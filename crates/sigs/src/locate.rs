@@ -970,6 +970,25 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "member node row",
+      families: DESKTOP,
+      run:      |ix| {
+         match rows::member_row(ix)? {
+            rows::MemberRow {
+               func,
+               name: rows::MemberName::Calls { .. },
+               ..
+            } => rows::node_row(ix, func).map(|row| format!("{row:x?}")),
+            rows::MemberRow {
+               name: rows::MemberName::Builder { .. },
+               ..
+            } => Ok("rows are nodes".to_owned()),
+            _ => Ok("not located on arm64".to_owned()),
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "dm row",
       families: DESKTOP,
       run:      |ix| rows::dm_row(ix).map(|row| format!("{row:x?}")),
