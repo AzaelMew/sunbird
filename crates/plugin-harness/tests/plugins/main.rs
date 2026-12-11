@@ -40,6 +40,7 @@ mod spotify_tweaks;
 mod taptap;
 mod text_replace;
 mod translate;
+mod typing_indicator;
 mod unsuppress_embeds;
 mod view_raw;
 mod voice_indicator;

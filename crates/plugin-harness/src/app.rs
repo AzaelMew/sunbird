@@ -204,6 +204,8 @@ pub enum Change {
    Voice { user: u64, channel: Option<u64> },
    /// `user` is in voice channel `channel` with their microphone muted.
    VoiceMuted { user: u64, channel: u64 },
+   /// `user` starts typing in `channel`.
+   Typing { user: u64, channel: u64 },
    /// The account blocks `user`.
    Blocked { user: u64 },
    /// The account ignores `user`.
@@ -225,6 +227,13 @@ impl Change {
          session: &'static str,
          #[serde(rename = "self_mute")]
          muted:   bool,
+      }
+      #[derive(Serialize)]
+      struct Typing {
+         #[serde(rename = "user_id")]
+         user:    String,
+         #[serde(rename = "channel_id")]
+         channel: String,
       }
       #[derive(Serialize)]
       struct Ready {
@@ -270,6 +279,13 @@ impl Change {
          Self::Voice { user, channel } => ("VOICE_STATE_UPDATE", voice(user, channel, false)),
          Self::VoiceMuted { user, channel } => {
             ("VOICE_STATE_UPDATE", voice(user, Some(channel), true))
+         },
+         Self::Typing { user, channel } => {
+            let typing = Typing {
+               user:    user.to_string(),
+               channel: channel.to_string(),
+            };
+            ("TYPING_START", serde_json::to_string(&typing))
          },
          Self::Blocked { user } => ("RELATIONSHIP_ADD", relationship(user, 2, false)),
          Self::Ignored { user } => ("RELATIONSHIP_ADD", relationship(user, 0, true)),
