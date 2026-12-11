@@ -20,6 +20,10 @@ use std::{
    str::FromStr,
 };
 
+use base64::{
+   Engine,
+   engine::general_purpose::STANDARD,
+};
 use phoenix_runtime::store::StoreError;
 use serde::{
    Deserialize,
@@ -61,9 +65,13 @@ const FIRST: u64 = 1_000_000;
 
 #[derive(Default)]
 pub struct Discord {
-   servers:  Vec<(u64, Server)>,
-   channels: Vec<(u64, Channel)>,
-   users:    Vec<u64>,
+   servers:   Vec<(u64, Server)>,
+   channels:  Vec<(u64, Channel)>,
+   users:     Vec<u64>,
+   /// The channel on screen.
+   open:      Option<u64>,
+   /// The URLs of the account's favorite GIFs, in the picker's order.
+   favorites: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -265,7 +273,59 @@ pub fn first_guild(reply: &str) -> Option<String> {
    guilds.ok.into_iter().next().map(|guild| guild.id)
 }
 
+/// A protobuf field of wire type 2, `bytes` under `number`.
+fn field(number: u8, bytes: &[u8]) -> Vec<u8> {
+   let mut out = vec![number << 3 | 2];
+   let mut len = bytes.len();
+   loop {
+      let [low, ..] = len.to_le_bytes();
+      len >>= 7;
+      if len == 0 {
+         out.push(low & 0x7F);
+         break;
+      }
+      out.push(low | 0x80);
+   }
+   out.extend_from_slice(bytes);
+   out
+}
+
 impl Discord {
+   pub const fn open_channel(&mut self, channel: u64) {
+      self.open = Some(channel);
+   }
+
+   pub const fn open(&self) -> Option<u64> {
+      self.open
+   }
+
+   pub fn favorite(&mut self, url: &str) {
+      self.favorites.push(url.to_owned());
+   }
+
+   /// What `GET /users/@me/settings-proto/2` answers: the account's
+   /// `FrecencyUserSettings` in base64, with its favorite GIFs.
+   pub fn favorites_reply(&self) -> Vec<u8> {
+      #[derive(Serialize)]
+      struct Settings {
+         settings: String,
+      }
+
+      let gifs = self
+         .favorites
+         .iter()
+         .zip(1_u8..)
+         .flat_map(|(url, order)| {
+            let gif = [field(2, url.as_bytes()), vec![5 << 3, order]].concat();
+            field(1, &[field(1, url.as_bytes()), field(2, &gif)].concat())
+         })
+         .collect::<Vec<u8>>();
+      let settings = Settings {
+         settings: STANDARD.encode(field(2, &gifs)),
+      };
+      serde_json::to_vec(&settings).unwrap_or_default()
+   }
+
    const fn next(&self) -> u64 {
       FIRST + (self.servers.len() + self.channels.len() + self.users.len()) as u64
    }

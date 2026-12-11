@@ -24,6 +24,7 @@ use phoenix_runtime::{
    ChoiceSpec,
    CommandRefusal,
    Face,
+   Here,
    Holding,
    Look,
    LookError,
@@ -306,6 +307,14 @@ impl Platform for Recorder {
          String::from_utf8_lossy(&body)
       ));
       let request = Api::parse(method, path, &body).ok_or(DiscordError::Unsupported)?;
+      if request == Api::FavoriteGifs {
+         return Ok(Response {
+            status:  200,
+            headers: Vec::new(),
+            body:    self.with(|state| state.discord.favorites_reply()),
+         });
+      }
+
       let status = self.with(|state| {
          let status = state
             .replies
@@ -379,6 +388,13 @@ impl Platform for Recorder {
    fn gateway(&self, _store: *mut c_void) {}
 
    fn started(&self, _first_run: bool, _plugins: &[String]) {}
+
+   fn here(&self) -> Here {
+      Here {
+         channel: self.with(|state| state.discord.open().map(|channel| channel.to_string())),
+         ..Here::default()
+      }
+   }
 
    fn refresh(&self) {}
 

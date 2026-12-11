@@ -51,6 +51,12 @@ pub enum Api {
       channel: u64,
       message: u64,
    },
+   SendMessage {
+      channel: u64,
+      content: String,
+   },
+   /// The runtime's own read of the account's favorite GIFs.
+   FavoriteGifs,
    /// A message's flags edited to hide its embeds, or to show them again.
    SuppressEmbeds {
       channel:    u64,
@@ -69,6 +75,10 @@ impl Api {
       #[derive(Deserialize)]
       struct Flags {
          flags: u64,
+      }
+      #[derive(Deserialize)]
+      struct Sent {
+         content: String,
       }
 
       let method = match method {
@@ -94,6 +104,18 @@ impl Api {
             message,
             suppressed: edit.flags & SUPPRESS_EMBEDS != 0,
          });
+      }
+      if let (Method::Post, ["channels", channel, "messages"]) = (method, &parts[..])
+         && let Ok(channel) = channel.parse()
+         && let Ok(sent) = serde_json::from_slice::<Sent>(body)
+      {
+         return Some(Self::SendMessage {
+            channel,
+            content: sent.content,
+         });
+      }
+      if (method, &parts[..]) == (Method::Get, &["users", "@me", "settings-proto", "2"]) {
+         return Some(Self::FavoriteGifs);
       }
       Some(Self::Other {
          method,
@@ -307,6 +329,11 @@ impl App {
       Channel(RECORDER.discord(|discord| discord.add_channel(None)))
    }
 
+   /// Stars a GIF, so it is one of the account's favorites.
+   pub fn favorite_gif(&self, url: &str) {
+      RECORDER.discord(|discord| discord.favorite(url));
+   }
+
    /// Delivers gateway event `event` with `message`.
    ///
    /// # Panics
@@ -425,6 +452,18 @@ impl Channel {
    pub fn muted(self) -> Self {
       RECORDER.discord(|discord| discord.mute_channel(self.0));
       self
+   }
+
+   /// Puts it on screen, where a press takes place.
+   #[must_use]
+   pub fn open(self) -> Self {
+      RECORDER.discord(|discord| discord.open_channel(self.0));
+      self
+   }
+
+   #[must_use]
+   pub const fn id(self) -> u64 {
+      self.0
    }
 
    /// Someone posts a message in it.
