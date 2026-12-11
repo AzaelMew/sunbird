@@ -22,6 +22,7 @@ mod font_changer;
 mod game_activity_toggle;
 mod gif_names;
 mod gif_shuffle;
+mod global_badges;
 mod hide_composer_buttons;
 mod member_count;
 mod message_latency;

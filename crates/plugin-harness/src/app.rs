@@ -539,6 +539,10 @@ struct Upload {
 pub enum Read {
    /// The quests offered to the account.
    Quests,
+   /// `user`'s profile.
+   Profile { user: u64 },
+   /// The badges `user` has and could earn.
+   Badges { user: u64 },
 }
 
 /// A banner a plugin showed.
@@ -941,6 +945,16 @@ impl App {
       }
    }
 
+   /// Turns the plugin off and on again, which starts it anew.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin is still running ten seconds later.
+   pub fn restart(&self) {
+      self.session.turn(false).expect("the plugin stops");
+      self.session.turn(true).expect("the plugin starts");
+   }
+
    /// The row the plugin added to the menu on a user.
    ///
    /// # Panics
@@ -1063,10 +1077,12 @@ impl App {
    #[must_use]
    pub fn reads<R: DeserializeOwned>(&self, read: Read, answer: &impl Serialize) -> R {
       let url = match read {
-         Read::Quests => "https://discord.com/api/v9/quests/@me",
+         Read::Quests => "https://discord.com/api/v9/quests/@me".to_owned(),
+         Read::Profile { user } => format!("https://discord.com/api/v9/users/{user}/profile"),
+         Read::Badges { user } => format!("https://discord.com/api/v9/users/{user}/badges"),
       };
       let sent = serde_json::to_vec(answer).expect("the answer is JSON");
-      let got = match discord::watch_response("GET", url) {
+      let got = match discord::watch_response("GET", &url) {
          Some(watched) => discord::run_response_hooks(watched, 200, sent).1,
          None => sent,
       };
