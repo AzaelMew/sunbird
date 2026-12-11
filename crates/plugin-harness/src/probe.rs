@@ -5,7 +5,8 @@
 //! [`probe`] only reads. [`read_state`] posts one message in a test server
 //! and marks that server read, to see Discord's own rules at work. Nothing a
 //! client sends is printed or kept, beyond the names of hooks, plugins and
-//! JSON fields.
+//! JSON fields. [`canary`] installs the canary plugin, reads what it logged,
+//! and takes it out again.
 
 use std::{
    io::{
@@ -70,7 +71,7 @@ struct Plugin {
 const WAIT: Duration = Duration::from_secs(40);
 
 /// One request to the debug shell at `shell`, and the body of its answer.
-fn ask(shell: &str, token: &str, method: &str, path: &str, body: &str) -> Result<String, Error> {
+fn ask(shell: &str, token: &str, method: &str, path: &str, body: &[u8]) -> Result<String, Error> {
    let failed = |source| {
       Error::Io {
          path: path.to_owned(),
@@ -81,11 +82,12 @@ fn ask(shell: &str, token: &str, method: &str, path: &str, body: &str) -> Result
    stream.set_read_timeout(Some(WAIT)).map_err(failed)?;
    write!(
       stream,
-      "{method} {path} HTTP/1.1\r\nHost: {shell}\r\nX-Sunbird-Token: {token}\r\nContent-Type: \
-       application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+      "{method} {path} HTTP/1.1\r\nHost: {shell}\r\nX-Sunbird-Token: {token}\r\nContent-Length: \
+       {}\r\nConnection: close\r\n\r\n",
       body.len()
    )
    .map_err(failed)?;
+   stream.write_all(body).map_err(failed)?;
    let mut answer = Vec::new();
    stream.read_to_end(&mut answer).map_err(failed)?;
 
@@ -115,7 +117,7 @@ pub fn probe(shell: &str, token: &str) -> Result<Report, Error> {
       }
    };
 
-   let health = ask(shell, token, "GET", "/health", "")?;
+   let health = ask(shell, token, "GET", "/health", &[])?;
    let health = serde_json::from_str::<Health>(&health).map_err(|_| shape("/health"))?;
    report
       .notes
@@ -128,7 +130,7 @@ pub fn probe(shell: &str, token: &str) -> Result<Report, Error> {
       }
    }
 
-   let plugins = ask(shell, token, "GET", "/plugins", "")?;
+   let plugins = ask(shell, token, "GET", "/plugins", &[])?;
    let plugins = serde_json::from_str::<Vec<Plugin>>(&plugins).map_err(|_| shape("/plugins"))?;
    for plugin in plugins.iter().filter(|plugin| plugin.enabled) {
       if let Some(error) = &plugin.error {
@@ -138,7 +140,7 @@ pub fn probe(shell: &str, token: &str) -> Result<Report, Error> {
       }
    }
 
-   let command = |request: &str| ask(shell, token, "POST", "/commands", request);
+   let command = |request: &str| ask(shell, token, "POST", "/commands", request.as_bytes());
    let guilds = command(r#"{"type":"list_guilds"}"#)?;
    let muted = if let Some(guild) = discord::first_guild(&guilds) {
       Some(command(&format!(
@@ -203,13 +205,13 @@ fn script(shell: &str, token: &str, step: &'static str, body: &str) -> Result<St
        globalThis.__probed = String(done); }}, failed => {{ globalThis.__probed = 'ERR ' + \
        failed; }}); 'started'"
    );
-   ask(shell, token, "POST", "/eval", &run)?;
+   ask(shell, token, "POST", "/eval", run.as_bytes())?;
    let poll = Duration::from_millis(500);
    let mut waited = Duration::ZERO;
    while waited < SCRIPT {
       thread::sleep(poll);
       waited += poll;
-      let done = ask(shell, token, "POST", "/eval", "globalThis.__probed")?;
+      let done = ask(shell, token, "POST", "/eval", b"globalThis.__probed")?;
       if done != "undefined" {
          return Ok(done);
       }
@@ -252,7 +254,7 @@ pub fn read_state(shell: &str, token: &str) -> Result<Report, Error> {
    let fixture =
       serde_json::from_str::<Fixture>(&found).map_err(|_| Error::Fixture { missing: found })?;
 
-   let command = |request: &str| ask(shell, token, "POST", "/commands", request);
+   let command = |request: &str| ask(shell, token, "POST", "/commands", request.as_bytes());
    let seen = || {
       thread::sleep(SETTLE);
       let guilds = command(r#"{"type":"list_guilds"}"#)?;
@@ -311,6 +313,57 @@ pub fn read_state(shell: &str, token: &str) -> Result<Report, Error> {
             "{step}: Discord shows {real}, the harness plays {fake}"
          ));
       }
+   }
+   Ok(report)
+}
+
+/// How long the canary gets to start and Discord to draw a frame with it.
+const DRAW: Duration = Duration::from_secs(6);
+
+/// Installs `wasm`, the built `plugins/canary`, on the client at `shell` and
+/// reads from the log which places it got and which Discord drew.
+///
+/// A place the client refuses fails, unless the client's platform has no
+/// such place. So does a client that drew none of them, since then no render
+/// hook landed or no channel was open to draw in.
+///
+/// # Errors
+///
+/// When the debug shell cannot be asked or does not take the plugin.
+pub fn canary(shell: &str, token: &str, wasm: &[u8]) -> Result<Report, Error> {
+   ask(shell, token, "PUT", "/plugins/canary", wasm)?;
+   ask(shell, token, "POST", "/plugins/canary/enable", &[])?;
+   thread::sleep(DRAW);
+   let log = ask(shell, token, "GET", "/logs", &[]);
+   ask(shell, token, "DELETE", "/plugins/canary", &[])?;
+   let log = log?;
+
+   let mut report = Report::default();
+   let mut said = log
+      .lines()
+      .filter_map(|line| line.split_once("canary: ").map(|(_, said)| said))
+      .collect::<Vec<&str>>();
+   said.sort_unstable();
+   said.dedup();
+
+   for line in &said {
+      match line.split_once(' ') {
+         Some(("refused", place)) if place.ends_with("not-on-this-platform") => {
+            report.notes.push(format!("this platform has no {place}"));
+         },
+         Some(("refused", place)) => report.failures.push(format!("refused {place}")),
+         _ => report.notes.push((*line).to_owned()),
+      }
+   }
+   if !said.iter().any(|line| line.starts_with("got ")) {
+      report
+         .failures
+         .push("the canary logged nothing, so it did not start".to_owned());
+   } else if !said.iter().any(|line| line.starts_with("drew ")) {
+      report.failures.push(
+         "Discord drew none of the canary's decorations: open a channel with messages first"
+            .to_owned(),
+      );
    }
    Ok(report)
 }

@@ -30,6 +30,7 @@ pub use app::{
 pub use discord::Reply;
 pub use probe::{
    Report,
+   canary,
    probe,
    read_state,
 };
