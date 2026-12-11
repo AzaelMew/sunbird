@@ -186,6 +186,94 @@ fn unescaped(text: &str) -> Option<String> {
    String::from_utf8(bytes).ok()
 }
 
+/// This device's voice session.
+const SESSION: &str = "session";
+
+/// Something the gateway tells the client that is no message.
+#[derive(Clone, Copy, Debug)]
+pub enum Change {
+   /// The gateway session starts, which names the account and this
+   /// device's voice session.
+   SignedIn,
+   /// `user` joins voice channel `channel`, or leaves voice with `None`.
+   Voice { user: u64, channel: Option<u64> },
+   /// The account blocks `user`.
+   Blocked { user: u64 },
+   /// The account ignores `user`.
+   Ignored { user: u64 },
+   /// The account no longer blocks or ignores `user`.
+   Forgiven { user: u64 },
+}
+
+impl Change {
+   /// The gateway frame that carries it.
+   fn frame(self) -> String {
+      #[derive(Serialize)]
+      struct Voice {
+         #[serde(rename = "user_id")]
+         user:    String,
+         #[serde(rename = "channel_id")]
+         channel: Option<String>,
+         #[serde(rename = "session_id")]
+         session: &'static str,
+      }
+      #[derive(Serialize)]
+      struct Ready {
+         user:       Me,
+         session_id: &'static str,
+      }
+      #[derive(Serialize)]
+      struct Me {
+         id: String,
+      }
+      #[derive(Serialize)]
+      struct Relationship {
+         id:           String,
+         r#type:       u8,
+         user_ignored: bool,
+      }
+
+      let relationship = |user: u64, kind, user_ignored| {
+         serde_json::to_string(&Relationship {
+            id: user.to_string(),
+            r#type: kind,
+            user_ignored,
+         })
+      };
+      let (event, data) = match self {
+         Self::SignedIn => {
+            let ready = Ready {
+               user:       Me {
+                  id: ACCOUNT.to_string(),
+               },
+               session_id: SESSION,
+            };
+            ("READY", serde_json::to_string(&ready))
+         },
+         Self::Voice { user, channel } => {
+            let voice = Voice {
+               user:    user.to_string(),
+               channel: channel.map(|channel| channel.to_string()),
+               session: SESSION,
+            };
+            ("VOICE_STATE_UPDATE", serde_json::to_string(&voice))
+         },
+         Self::Blocked { user } => ("RELATIONSHIP_ADD", relationship(user, 2, false)),
+         Self::Ignored { user } => ("RELATIONSHIP_ADD", relationship(user, 0, true)),
+         Self::Forgiven { user } => ("RELATIONSHIP_REMOVE", relationship(user, 0, false)),
+      };
+      let data = data.expect("a change's fields are strings, numbers and bools");
+      format!(r#"{{"t":"{event}","d":{data}}}"#)
+   }
+}
+
+/// What a plugin draws above the account's own panel.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Panel {
+   pub title:    String,
+   pub subtitle: String,
+}
+
 /// A gateway event Discord sends about a message.
 #[derive(Clone, Copy, Debug)]
 pub enum Event {
@@ -727,6 +815,32 @@ impl App {
       );
    }
 
+   /// Delivers `change` from the gateway.
+   ///
+   /// # Panics
+   ///
+   /// When the Discord build has no event for it.
+   pub fn change(&self, change: Change) {
+      assert!(
+         self
+            .session
+            .receive(&change.frame())
+            .expect("the plugin settles"),
+         "the Discord build has no event for {change:?}"
+      );
+   }
+
+   /// The panel the plugin draws above the account's own, when it draws one.
+   #[must_use]
+   pub fn panel(&self) -> Option<Panel> {
+      RECORDER.panel().map(|panel| {
+         Panel {
+            title:    panel.title,
+            subtitle: panel.subtitle,
+         }
+      })
+   }
+
    /// Delivers `event` with `message` and returns the message Discord then
    /// took, as the plugin left it. `None` when the plugin kept it from
    /// Discord.
@@ -737,6 +851,9 @@ impl App {
    #[must_use]
    pub fn receive(&self, event: Event, message: &Message) -> Option<Received> {
       let frame = format!(r#"{{"t":{:?},"d":{}}}"#, event.name(), message.json());
+      // An earlier event's payload is still there when the plugin drops this
+      // one.
+      drop(self.session.taken());
       self.session.receive(&frame).expect("the plugin settles");
       let taken = self.session.taken()?;
       Some(serde_json::from_str(&taken).expect("the plugin leaves a message"))

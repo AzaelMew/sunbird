@@ -7,11 +7,13 @@
 
 mod anonymise_file_names;
 mod block_keywords;
+mod call_timer;
 mod clear_urls;
 mod emoji_spam;
 mod fix_embeds;
 mod gif_shuffle;
 mod message_latency;
+mod no_blocked_messages;
 mod no_reply_mention;
 mod no_telemetry;
 mod quick_delete;

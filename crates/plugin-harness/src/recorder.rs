@@ -99,6 +99,8 @@ struct State {
    /// The links the plugins opened in the browser.
    opened:   Vec<String>,
    copied:   Vec<String>,
+   /// The panel drawn above the account's own, when one is.
+   panel:    Option<PanelSpec>,
    /// The page the plugins last opened, as last drawn.
    page:     Option<(u64, PageSpec)>,
    /// The options the user takes in the pickers still to come.
@@ -190,6 +192,7 @@ impl Recorder {
             toasts:   Vec::new(),
             opened:   Vec::new(),
             copied:   Vec::new(),
+            panel:    None,
             page:     None,
             picks:    VecDeque::new(),
             buttons:  Vec::new(),
@@ -254,6 +257,10 @@ impl Recorder {
 
    pub fn page(&self) -> Option<(u64, PageSpec)> {
       self.with(|state| state.page.clone())
+   }
+
+   pub fn panel(&self) -> Option<PanelSpec> {
+      self.with(|state| state.panel.clone())
    }
 
    pub fn opened(&self) -> Vec<String> {
@@ -493,11 +500,13 @@ impl Platform for Recorder {
          Some(_) => self.keep(format!("panel {id}")),
          None => self.free(&format!("panel {id}")),
       }
+      self.with(|state| state.panel = panel.cloned());
    }
 
    fn remove_user_panel(&self, id: u64) {
       record(format!("remove_user_panel {id:?}"));
       self.free(&format!("panel {id}"));
+      self.with(|state| state.panel = None);
    }
 
    fn update_page(&self, id: u64, page: &PageSpec) {
