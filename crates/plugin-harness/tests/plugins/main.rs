@@ -8,6 +8,7 @@
 mod anonymise_file_names;
 mod block_keywords;
 mod clear_urls;
+mod emoji_spam;
 mod fix_embeds;
 mod gif_shuffle;
 mod message_latency;
@@ -21,5 +22,6 @@ mod show_timeout_duration;
 mod silent_message_toggle;
 mod silent_typing;
 mod spoiler_mode;
+mod taptap;
 mod text_replace;
 mod unsuppress_embeds;

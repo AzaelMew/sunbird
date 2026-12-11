@@ -10,6 +10,7 @@ use std::{
 use phoenix_runtime::{
    Chosen,
    Decoration,
+   Gesture,
    MenuTarget,
    MountSlot,
    PluginState,
@@ -67,6 +68,14 @@ pub enum Api {
       channel: u64,
       content: String,
    },
+   /// The account's reaction added to a message, a super reaction when
+   /// `burst`.
+   React {
+      channel: u64,
+      message: u64,
+      emoji:   String,
+      burst:   bool,
+   },
    /// The runtime's own read of the account's favorite GIFs.
    FavoriteGifs,
    /// A message's flags edited to hide its embeds, or to show them again.
@@ -117,6 +126,26 @@ impl Api {
             suppressed: edit.flags & SUPPRESS_EMBEDS != 0,
          });
       }
+      if method == Method::Put
+         && let [
+            "channels",
+            channel,
+            "messages",
+            message,
+            "reactions",
+            emoji,
+            mine,
+         ] = &parts[..]
+         && let (Ok(channel), Ok(message)) = (channel.parse(), message.parse())
+         && let Some(emoji) = unescaped(emoji)
+      {
+         return Some(Self::React {
+            channel,
+            message,
+            emoji,
+            burst: mine.ends_with("?type=1"),
+         });
+      }
       if let (Method::Post, ["channels", channel, "messages"]) = (method, &parts[..])
          && let Ok(channel) = channel.parse()
          && let Ok(sent) = serde_json::from_slice::<Sent>(body)
@@ -134,6 +163,23 @@ impl Api {
          path: path.to_owned(),
       })
    }
+}
+
+/// `text` with its `%XX` escapes read back.
+fn unescaped(text: &str) -> Option<String> {
+   let mut bytes = Vec::with_capacity(text.len());
+   let mut rest = text.as_bytes();
+   while let [first, tail @ ..] = rest {
+      if *first == b'%' {
+         let (hex, after) = tail.split_at_checked(2)?;
+         bytes.push(u8::from_str_radix(str::from_utf8(hex).ok()?, 16).ok()?);
+         rest = after;
+      } else {
+         bytes.push(*first);
+         rest = tail;
+      }
+   }
+   String::from_utf8(bytes).ok()
 }
 
 /// A gateway event Discord sends about a message.
@@ -593,6 +639,24 @@ impl App {
          thread::sleep(ANSWER);
       }
       self.session.wait().expect("the plugin settles");
+   }
+
+   /// Lets `time` pass, for a plugin that sleeps, and waits for what it
+   /// then does. A sleeping plugin does not count as running.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin is still running ten seconds later.
+   pub fn elapse(&self, time: Duration) {
+      thread::sleep(time);
+      self.session.wait().expect("the plugin settles");
+   }
+
+   /// What a double tap on `message` starts, `None` when the plugin leaves
+   /// it to Discord.
+   #[must_use]
+   pub fn double_tap(&self, message: &Message) -> Option<Gesture> {
+      phoenix_runtime::wasm_double_tap(&message.json(), None)
    }
 
    /// Has the user take option `option` of the next picker the plugin
