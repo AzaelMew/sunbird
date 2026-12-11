@@ -153,7 +153,8 @@ struct Served {
    /// lands inside another frame.
    gateways: Mutex<Vec<TcpStream>>,
    sequence: AtomicU32,
-   /// The channel and user of `POST /harness/say`.
+   /// The channel and user of `POST /harness/say`, whose newest message
+   /// `/harness/edit` and `/harness/delete` change.
    speaker:  (u64, u64),
 }
 
@@ -265,19 +266,32 @@ fn answer(mut stream: TcpStream, world: &Served) -> io::Result<()> {
    }
 
    let path = target.split('?').next().unwrap_or_default();
-   if (method, path) == (Some("POST"), "/harness/say") {
+   if let (Some("POST"), Some(change)) = (method, path.strip_prefix("/harness/")) {
       let len = header("content-length").and_then(|len| len.parse::<usize>().ok());
       let mut content = vec![0; len.unwrap_or_default().min(BLOCK)];
       stream.read_exact(&mut content)?;
+      let content = String::from_utf8_lossy(&content);
       let (channel, author) = world.speaker;
-      let created = {
+      let event = {
          let mut discord = discord.lock().unwrap_or_else(PoisonError::into_inner);
-         let id = discord.say(channel, author, &String::from_utf8_lossy(&content));
-         discord.created(id)
+         match change {
+            "say" => {
+               let id = discord.say(channel, author, &content);
+               discord.created(id).map(|event| ("MESSAGE_CREATE", event))
+            },
+            "edit" => {
+               let id = discord.edit(&content);
+               id.and_then(|id| discord.created(id))
+                  .map(|event| ("MESSAGE_UPDATE", event))
+            },
+            "delete" => discord.unsay().map(|event| ("MESSAGE_DELETE", event)),
+            _ => None,
+         }
       };
-      if let Some(created) = created {
-         world.push("MESSAGE_CREATE", created)?;
-      }
+      let Some((name, event)) = event else {
+         return stream.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+      };
+      world.push(name, event)?;
       return stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
    }
 
