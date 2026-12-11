@@ -24,7 +24,10 @@ use std::{
    time::Duration,
 };
 
-use phoenix_runtime::MountSlot;
+use phoenix_runtime::{
+   Chosen,
+   MountSlot,
+};
 use serde::{
    Deserialize,
    Serialize,
@@ -71,9 +74,18 @@ struct Health {
 
 #[derive(Deserialize)]
 struct Plugin {
-   name:    String,
-   enabled: bool,
-   error:   Option<String>,
+   name:     String,
+   enabled:  bool,
+   error:    Option<String>,
+   #[serde(default)]
+   settings: Vec<Held>,
+}
+
+/// A plugin's setting and what it is set to.
+#[derive(Deserialize)]
+struct Held {
+   key:   String,
+   value: Option<Chosen>,
 }
 
 /// The most fields of a reply the harness does not play that a report names.
@@ -341,6 +353,12 @@ struct Press {
    slot: MountSlot,
 }
 
+#[derive(Serialize)]
+struct Set<'a> {
+   key:   &'a str,
+   value: Chosen,
+}
+
 /// Checks the read-all plugin on the client at `shell` against its tests on
 /// the harness's Discord.
 ///
@@ -348,7 +366,9 @@ struct Press {
 /// press on the button read-all has in the server list must clear that ping
 /// from the server's badge. `wasm`, the built `plugins/read-all`, replaces
 /// the client's own first, which may be older than the tests. A read-all
-/// that was off is turned on for the probe and off again after it.
+/// that was off is turned on for the probe and off again after it, and for
+/// the press its setting of servers to skip names every server but the test
+/// one, so the account's other servers stay as they were.
 ///
 /// # Errors
 ///
@@ -356,6 +376,7 @@ struct Press {
 /// plugin is not there.
 pub fn read_all(shell: &str, token: &str, bot_token: &str, wasm: &[u8]) -> Result<Report, Error> {
    const PLUGIN: &str = "read-all";
+   const SKIPPED: &str = "blacklistedGuildIds";
    let shape = |path: &str| {
       Error::Shape {
          path: path.to_owned(),
@@ -378,6 +399,26 @@ pub fn read_all(shell: &str, token: &str, bot_token: &str, wasm: &[u8]) -> Resul
    }
    thread::sleep(SETTLE);
 
+   let skipped = plugin
+      .settings
+      .iter()
+      .find_map(|held| {
+         match &held.value {
+            Some(Chosen::Text(ids)) if held.key == SKIPPED => Some(ids.as_str()),
+            _ => None,
+         }
+      })
+      .unwrap_or_default();
+   let setting = format!("/plugins/{PLUGIN}/setting");
+   let skip = |ids: String| {
+      let set = serde_json::to_vec(&Set {
+         key:   SKIPPED,
+         value: Chosen::Text(ids),
+      })
+      .map_err(|_| shape(&setting))?;
+      ask(shell, token, "POST", &setting, &set).map(drop)
+   };
+
    let buttons = format!("/plugins/{PLUGIN}/buttons");
    let found = ask(shell, token, "GET", &buttons, &[]).and_then(|slots| {
       serde_json::from_str::<Vec<MountSlot>>(&slots).map_err(|_| shape(&buttons))
@@ -393,13 +434,35 @@ pub fn read_all(shell: &str, token: &str, bot_token: &str, wasm: &[u8]) -> Resul
          slot: MountSlot::ServerList,
       })
       .map_err(|_| shape(&buttons))?;
-      muted_ping(shell, token, bot_token, "after read-all's button", |_| {
-         ask(shell, token, "POST", &buttons, &press).map(drop)
-      })
+      muted_ping(
+         shell,
+         token,
+         bot_token,
+         "after read-all's button",
+         |server| {
+            let guilds = ask(
+               shell,
+               token,
+               "POST",
+               "/commands",
+               br#"{"type":"list_guilds"}"#,
+            )?;
+            let guilds = discord::guild_ids(&guilds).ok_or_else(|| shape("/commands"))?;
+            let others = guilds.iter().map(String::as_str).filter(|id| *id != server);
+            let already = skipped
+               .split(',')
+               .map(str::trim)
+               .filter(|id| !id.is_empty());
+            skip(others.chain(already).collect::<Vec<&str>>().join(","))?;
+            ask(shell, token, "POST", &buttons, &press).map(drop)
+         },
+      )
    });
+   let restored = skip(skipped.to_owned());
    if !plugin.enabled {
       switch("disable")?;
    }
+   restored?;
    report
 }
 
