@@ -18,6 +18,11 @@
 //! libdiscord's `<command>` on stdin and checks it against the reply the
 //! harness's Discord plays. It prints the fields the client sends that the
 //! harness lacks, and exits 1 when the answer no longer fits.
+//!
+//! `plugin-harness probe <host:port>` asks a running client's debug shell,
+//! with its token in `SUNBIRD_DEBUG_TOKEN`: every hook landed, every plugin
+//! that is on started, and the client's answers fit those contracts. It only
+//! reads, and exits 1 when one of them does not hold.
 
 use std::{
    collections::BTreeMap,
@@ -61,13 +66,15 @@ use plugin_harness::{
 };
 
 const USAGE: &str = "usage: plugin-harness <libstand_in.so> <events> <plugins dir> <host> \
-                     [plugin]\n       plugin-harness contract <command>";
+                     [plugin]\n       plugin-harness contract <command>\n       plugin-harness probe \
+                     <host:port>";
 
 fn main() -> misstep::Result<ExitCode> {
    misstep::install_panic_hook();
    let args = env::args().skip(1).collect::<Vec<String>>();
    match args.as_slice() {
       [contract, command] if contract == "contract" => check(command),
+      [probe, shell] if probe == "probe" => live(shell),
       [_, _, plugins, host] => every(&args, Path::new(plugins), host),
       [stand_in, events, plugins, host, name] => {
          let host = host.parse::<Host>().ok().context(USAGE)?;
@@ -95,18 +102,29 @@ fn check(command: &str) -> misstep::Result<ExitCode> {
          }
          Ok(ExitCode::SUCCESS)
       },
-      Err(err) => {
-         // Any other message of serde's can quote the answer.
-         let message = err.to_string();
-         let what = message
-            .split(" at line ")
-            .next()
-            .filter(|what| what.starts_with("missing field"))
-            .map_or_else(|| format!("{:?}", err.classify()), str::to_owned);
-         println!("{command} no longer fits: {what} (column {})", err.column());
+      Err(drift) => {
+         println!("{command} no longer fits: {drift}");
          Ok(ExitCode::FAILURE)
       },
    }
+}
+
+/// Probes the client whose debug shell is at `shell`.
+fn live(shell: &str) -> misstep::Result<ExitCode> {
+   let token = env::var("SUNBIRD_DEBUG_TOKEN").context("SUNBIRD_DEBUG_TOKEN is not set")?;
+   let report = plugin_harness::probe(shell, token.trim())?;
+   for note in &report.notes {
+      println!("note  {note}");
+   }
+   for failure in &report.failures {
+      println!("FAIL  {failure}");
+   }
+   println!("{} failed", report.failures.len());
+   Ok(if report.failures.is_empty() {
+      ExitCode::SUCCESS
+   } else {
+      ExitCode::FAILURE
+   })
 }
 
 /// Starts each plugin in `plugins` in a child process and counts how they end.

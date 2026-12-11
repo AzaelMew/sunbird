@@ -10,6 +10,7 @@ mod app;
 mod cache;
 mod calls;
 mod discord;
+mod probe;
 mod recorder;
 mod session;
 
@@ -27,6 +28,10 @@ pub use app::{
    run,
 };
 pub use discord::Reply;
+pub use probe::{
+   Report,
+   probe,
+};
 pub use recorder::Host;
 pub use session::{
    Error,

@@ -126,7 +126,6 @@ impl FromStr for Reply {
 /// What a client wraps a command's reply in.
 #[derive(Deserialize)]
 struct Answer<T> {
-   #[expect(dead_code, reason = "parsed to check its shape")]
    ok: T,
 }
 
@@ -139,7 +138,7 @@ impl Reply {
    ///
    /// When the reply no longer parses as the struct, so a field this Discord
    /// plays is gone, renamed or of another type.
-   pub fn check(self, reply: &str) -> Result<BTreeSet<String>, serde_json::Error> {
+   pub fn check(self, reply: &str) -> Result<BTreeSet<String>, Drift> {
       let mut extra = BTreeSet::new();
       let mut seen = |path: serde_ignored::Path<'_>| {
          let path = path
@@ -159,17 +158,50 @@ impl Reply {
       let json = &mut serde_json::Deserializer::from_str(reply);
       match self {
          Self::ListGuilds => {
-            serde_ignored::deserialize::<_, _, Answer<Vec<Guild<'_>>>>(json, &mut seen)?;
+            serde_ignored::deserialize::<_, _, Answer<Vec<Guild<'_>>>>(json, &mut seen)
+               .map_err(|err| Drift::of(&err))?;
          },
          Self::ListUnreadChannels => {
-            serde_ignored::deserialize::<_, _, Answer<Vec<Unread>>>(json, &mut seen)?;
+            serde_ignored::deserialize::<_, _, Answer<Vec<Unread>>>(json, &mut seen)
+               .map_err(|err| Drift::of(&err))?;
          },
          Self::GuildMuteSettings => {
-            serde_ignored::deserialize::<_, _, Answer<MuteSettings>>(json, &mut seen)?;
+            serde_ignored::deserialize::<_, _, Answer<MuteSettings>>(json, &mut seen)
+               .map_err(|err| Drift::of(&err))?;
          },
       }
       Ok(extra)
    }
+}
+
+/// Why a client's reply no longer parses, without any of the reply in it.
+#[derive(Debug, flub::Error)]
+#[error("{what} (column {column})")]
+pub struct Drift {
+   what:   String,
+   column: usize,
+}
+
+impl Drift {
+   fn of(err: &serde_json::Error) -> Self {
+      // Any other message of serde's can quote the reply.
+      let message = err.to_string();
+      let what = message
+         .split(" at line ")
+         .next()
+         .filter(|what| what.starts_with("missing field"))
+         .map_or_else(|| format!("{:?}", err.classify()), str::to_owned);
+      Self {
+         what,
+         column: err.column(),
+      }
+   }
+}
+
+/// The id of the first server in a client's answer to `list_guilds`.
+pub fn first_guild(reply: &str) -> Option<String> {
+   let guilds = serde_json::from_str::<Answer<Vec<Guild<'_>>>>(reply).ok()?;
+   guilds.ok.into_iter().next().map(|guild| guild.id)
 }
 
 impl Discord {
