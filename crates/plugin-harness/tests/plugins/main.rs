@@ -7,3 +7,4 @@
 
 mod message_latency;
 mod quick_delete;
+mod read_all;
