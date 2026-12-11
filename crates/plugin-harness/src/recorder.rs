@@ -174,6 +174,9 @@ impl Display for Host {
    }
 }
 
+/// The font families installed where the plugins run.
+pub const FONTS: [&str; 3] = ["Inter", "Inter Display", "JetBrains Mono"];
+
 pub struct Recorder(Mutex<Option<State>>);
 
 pub static RECORDER: Recorder = Recorder(Mutex::new(None));
@@ -740,7 +743,7 @@ impl Platform for Recorder {
       if !self.asked("font_families", "font_families".to_owned()) {
          return Err(LookError::NotOnThisPlatform);
       }
-      Ok(Vec::new())
+      Ok(FONTS.map(str::to_owned).into())
    }
 
    fn import_font(&self, plugin: &str) -> Result<bool, LookError> {

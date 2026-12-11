@@ -1159,7 +1159,7 @@ pub struct Setting<'app> {
 impl Setting<'_> {
    fn choose(&self, value: Chosen) {
       phoenix_runtime::set_setting(self.app.session.name(), self.key, value);
-      self.app.session.wait().expect("the plugin settles");
+      self.app.settle();
    }
 
    /// Types `value` into it.
