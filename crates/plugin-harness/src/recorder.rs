@@ -99,6 +99,8 @@ struct State {
    /// The links the plugins opened in the browser.
    opened:   Vec<String>,
    copied:   Vec<String>,
+   /// What sites other than Discord answer, by the start of the URL.
+   web:      Vec<(String, u16, Vec<u8>)>,
    /// The panel drawn above the account's own, when one is.
    panel:    Option<PanelSpec>,
    /// The page the plugins last opened, as last drawn.
@@ -192,6 +194,7 @@ impl Recorder {
             toasts:   Vec::new(),
             opened:   Vec::new(),
             copied:   Vec::new(),
+            web:      Vec::new(),
             panel:    None,
             page:     None,
             picks:    VecDeque::new(),
@@ -263,6 +266,10 @@ impl Recorder {
       self.with(|state| state.panel.clone())
    }
 
+   pub fn web(&self, url: &str, status: u16, body: Vec<u8>) {
+      self.with(|state| state.web.push((url.to_owned(), status, body)));
+   }
+
    pub fn opened(&self) -> Vec<String> {
       self.with(|state| state.opened.clone())
    }
@@ -324,9 +331,24 @@ impl Recorder {
 impl Platform for Recorder {
    fn send(&self, request: &Request) -> Result<Response, FetchError> {
       record(format!("http {} {}", request.method, request.url));
-      Err(FetchError::Platform {
-         url:     request.url.clone(),
-         message: "the scenario has no answer".to_owned(),
+      let answer = self.with(|state| {
+         state
+            .web
+            .iter()
+            .rev()
+            .find(|(url, ..)| request.url.starts_with(url))
+            .map(|(_, status, body)| (*status, body.clone()))
+      });
+      let (status, body) = answer.ok_or_else(|| {
+         FetchError::Platform {
+            url:     request.url.clone(),
+            message: "the scenario has no answer".to_owned(),
+         }
+      })?;
+      Ok(Response {
+         status: i32::from(status),
+         headers: Vec::new(),
+         body,
       })
    }
 

@@ -733,6 +733,18 @@ impl App {
       self.session.wait().expect("the plugin settles");
    }
 
+   /// Has every site whose URL starts with `url` answer the plugin's HTTP
+   /// requests with `status` and `body` as JSON from here on. Without an
+   /// answer a request fails as it does offline.
+   ///
+   /// # Panics
+   ///
+   /// When `body` is not JSON.
+   pub fn web(&self, url: &str, status: u16, body: &impl Serialize) {
+      let body = serde_json::to_vec(body).expect("the answer is JSON");
+      RECORDER.web(url, status, body);
+   }
+
    /// The page the plugin has open.
    ///
    /// # Panics
