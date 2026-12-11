@@ -62,6 +62,11 @@ struct Member {
    timed_out: Option<String>,
 }
 
+/// The username `user` gets.
+pub fn username(user: u64) -> String {
+   format!("user{user}")
+}
+
 /// Ids count up from here, clear of the ones tests make up.
 const FIRST: u64 = 1_000_000;
 
@@ -70,6 +75,8 @@ pub struct Discord {
    servers:   Vec<(u64, Server)>,
    channels:  Vec<(u64, Channel)>,
    users:     Vec<u64>,
+   /// The display names of the users who set one.
+   shown_as:  Vec<(u64, String)>,
    /// The channel on screen.
    open:      Option<u64>,
    /// The URLs of the account's favorite GIFs, in the picker's order.
@@ -453,6 +460,10 @@ impl Discord {
       id
    }
 
+   pub fn show_as(&mut self, user: u64, name: &str) {
+      self.shown_as.push((user, name.to_owned()));
+   }
+
    /// What `user` is in `server`, joining it first.
    fn member(&mut self, server: u64, user: u64) -> Option<&mut Member> {
       let members = &mut self.server(server)?.members;
@@ -492,8 +503,13 @@ impl Discord {
       for user in &self.users {
          rows.push(Row::new(Table::Users, cache::key(*user), &cache::User {
             id:            user.to_string(),
-            username:      format!("user{user}"),
-            global_name:   None,
+            username:      username(*user),
+            global_name:   self
+               .shown_as
+               .iter()
+               .rev()
+               .find(|(known, _)| known == user)
+               .map(|(_, name)| name.clone()),
             discriminator: "0".to_owned(),
             bot:           false,
             system:        false,

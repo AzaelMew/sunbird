@@ -43,6 +43,7 @@ mod read_all;
 mod reverse_image_search;
 mod send_timestamps;
 mod server_list_indicators;
+mod show_me_your_name;
 mod show_timeout_duration;
 mod silent_message_toggle;
 mod silent_typing;

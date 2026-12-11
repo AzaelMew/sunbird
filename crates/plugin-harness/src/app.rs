@@ -40,7 +40,10 @@ use serde::{
 };
 
 use crate::{
-   discord::Discord,
+   discord::{
+      Discord,
+      username,
+   },
    recorder::{
       ACCOUNT,
       Host,
@@ -1438,6 +1441,16 @@ impl User {
    #[must_use]
    pub const fn id(self) -> u64 {
       self.0
+   }
+
+   #[must_use]
+   pub fn username(self) -> String {
+      username(self.0)
+   }
+
+   /// Sets the display name they show in place of their username.
+   pub fn display_name(self, name: &str) {
+      RECORDER.discord(|discord| discord.show_as(self.0, name));
    }
 
    /// The link Discord answers a read of their stream's frame with.
