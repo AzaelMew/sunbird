@@ -770,10 +770,13 @@ impl App {
       outcome
    }
 
-   /// The tweaks to Discord the plugin holds on, oldest first.
+   /// The tweaks to Discord the plugin holds on, by name. The runtime takes
+   /// a settings page's tweaks in no set order.
    #[must_use]
    pub fn tweaks(&self) -> Vec<Tweak> {
-      RECORDER.tweaks()
+      let mut tweaks = RECORDER.tweaks();
+      tweaks.sort_by_key(|tweak| format!("{tweak:?}"));
+      tweaks
    }
 
    /// The parts of Discord the plugin keeps hidden, by the client's name
