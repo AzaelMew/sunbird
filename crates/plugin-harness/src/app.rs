@@ -209,6 +209,19 @@ impl Draft {
    }
 }
 
+/// A message as Discord took it from the gateway, after the plugin saw it.
+#[derive(Deserialize)]
+pub struct Received {
+   content: String,
+}
+
+impl Received {
+   #[must_use]
+   pub fn content(&self) -> &str {
+      &self.content
+   }
+}
+
 /// A [`Draft`] as it went out, after the plugin saw it.
 #[derive(Deserialize)]
 pub struct Posted {
@@ -487,6 +500,21 @@ impl App {
          "the Discord build has no {}",
          event.name()
       );
+   }
+
+   /// Delivers `event` with `message` and returns the message Discord then
+   /// took, as the plugin left it. `None` when the plugin kept it from
+   /// Discord.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin leaves a payload that is no message.
+   #[must_use]
+   pub fn receive(&self, event: Event, message: &Message) -> Option<Received> {
+      let frame = format!(r#"{{"t":{:?},"d":{}}}"#, event.name(), message.json());
+      self.session.receive(&frame).expect("the plugin settles");
+      let taken = self.session.taken()?;
+      Some(serde_json::from_str(&taken).expect("the plugin leaves a message"))
    }
 
    /// What the plugin draws at `spot` for the thing with `id`, by priority,

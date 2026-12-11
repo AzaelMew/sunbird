@@ -25,6 +25,7 @@ pub use app::{
    Message,
    Method,
    Posted,
+   Received,
    Server,
    User,
    run,
