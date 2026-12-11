@@ -99,6 +99,10 @@ struct State {
    /// The links the plugins opened in the browser.
    opened:   Vec<String>,
    copied:   Vec<String>,
+   /// The tweaks the plugins hold.
+   tweaks:   Vec<(u64, Tweak)>,
+   /// The parts of Discord the plugins keep hidden, by the host's id.
+   hidden:   Vec<(u64, String)>,
    /// What sites other than Discord answer, by the start of the URL.
    web:      Vec<(String, u16, Vec<u8>)>,
    /// The panel drawn above the account's own, when one is.
@@ -194,6 +198,8 @@ impl Recorder {
             toasts:   Vec::new(),
             opened:   Vec::new(),
             copied:   Vec::new(),
+            tweaks:   Vec::new(),
+            hidden:   Vec::new(),
             web:      Vec::new(),
             panel:    None,
             page:     None,
@@ -268,6 +274,14 @@ impl Recorder {
 
    pub fn web(&self, url: &str, status: u16, body: Vec<u8>) {
       self.with(|state| state.web.push((url.to_owned(), status, body)));
+   }
+
+   pub fn tweaks(&self) -> Vec<Tweak> {
+      self.with(|state| state.tweaks.iter().map(|(_, tweak)| *tweak).collect())
+   }
+
+   pub fn hidden(&self) -> Vec<String> {
+      self.with(|state| state.hidden.iter().map(|(_, id)| id.clone()).collect())
    }
 
    pub fn opened(&self) -> Vec<String> {
@@ -557,6 +571,12 @@ impl Platform for Recorder {
    fn let_go(&self, holding: Holding) {
       record(format!("let_go {holding:?}"));
       self.free(&format!("{holding:?}"));
+      self.with(|state| {
+         match holding {
+            Holding::Tweak(held) => state.tweaks.retain(|(id, _)| *id != held),
+            Holding::Hidden(held) => state.hidden.retain(|(id, _)| *id != held),
+         }
+      });
    }
 
    fn pickers(&self, picker: Picker, on: bool) {
@@ -798,7 +818,12 @@ impl Platform for Recorder {
       if !self.asked("take", format!("take {plugin:?} {tweak:?}")) {
          return Err(UiRefusal::NotOnThisPlatform);
       }
-      let holding = Holding::Tweak(self.with(State::next));
+      let held = self.with(|state| {
+         let held = state.next();
+         state.tweaks.push((held, tweak));
+         held
+      });
+      let holding = Holding::Tweak(held);
       self.keep(format!("{holding:?}"));
       Ok(holding)
    }
@@ -807,7 +832,12 @@ impl Platform for Recorder {
       if !self.asked("hide", format!("hide {plugin:?} {id:?}")) {
          return Err(UiRefusal::NotOnThisPlatform);
       }
-      let holding = Holding::Hidden(self.with(State::next));
+      let held = self.with(|state| {
+         let held = state.next();
+         state.hidden.push((held, id.to_owned()));
+         held
+      });
+      let holding = Holding::Hidden(held);
       self.keep(format!("{holding:?}"));
       Ok(holding)
    }

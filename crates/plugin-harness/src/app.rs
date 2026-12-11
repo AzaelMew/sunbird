@@ -20,6 +20,7 @@ use phoenix_runtime::{
    PageSpec,
    PluginState,
    Rendered,
+   Tweak,
    arguments::Input,
    discord::{
       self,
@@ -767,6 +768,19 @@ impl App {
          .unwrap_or_else(|| panic!("the plugin has no /{name}"));
       self.settle();
       outcome
+   }
+
+   /// The tweaks to Discord the plugin holds on, oldest first.
+   #[must_use]
+   pub fn tweaks(&self) -> Vec<Tweak> {
+      RECORDER.tweaks()
+   }
+
+   /// The parts of Discord the plugin keeps hidden, by the client's name
+   /// for each, oldest first.
+   #[must_use]
+   pub fn hidden(&self) -> Vec<String> {
+      RECORDER.hidden()
    }
 
    /// The page the plugin has open.
