@@ -9,3 +9,4 @@ mod message_latency;
 mod quick_delete;
 mod read_all;
 mod show_timeout_duration;
+mod unsuppress_embeds;

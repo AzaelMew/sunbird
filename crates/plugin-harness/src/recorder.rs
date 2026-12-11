@@ -305,7 +305,7 @@ impl Platform for Recorder {
          "discord {method} {path} {}",
          String::from_utf8_lossy(&body)
       ));
-      let request = Api::parse(method, path).ok_or(DiscordError::Unsupported)?;
+      let request = Api::parse(method, path, &body).ok_or(DiscordError::Unsupported)?;
       let status = self.with(|state| {
          let status = state
             .replies

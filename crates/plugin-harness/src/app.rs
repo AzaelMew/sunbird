@@ -13,7 +13,10 @@ use phoenix_runtime::{
    PluginState,
    Rendered,
 };
-use serde::Serialize;
+use serde::{
+   Deserialize,
+   Serialize,
+};
 
 use crate::{
    discord::Discord,
@@ -44,13 +47,30 @@ pub enum Method {
 /// A request to Discord's API.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Api {
-   DeleteMessage { channel: u64, message: u64 },
+   DeleteMessage {
+      channel: u64,
+      message: u64,
+   },
+   /// A message's flags edited to hide its embeds, or to show them again.
+   SuppressEmbeds {
+      channel:    u64,
+      message:    u64,
+      suppressed: bool,
+   },
    /// One with no name here yet.
-   Other { method: Method, path: String },
+   Other {
+      method: Method,
+      path:   String,
+   },
 }
 
 impl Api {
-   pub(crate) fn parse(method: &str, path: &str) -> Option<Self> {
+   pub(crate) fn parse(method: &str, path: &str, body: &[u8]) -> Option<Self> {
+      #[derive(Deserialize)]
+      struct Flags {
+         flags: u64,
+      }
+
       let method = match method {
          "GET" => Method::Get,
          "POST" => Method::Post,
@@ -64,6 +84,16 @@ impl Api {
          && let (Ok(channel), Ok(message)) = (channel.parse(), message.parse())
       {
          return Some(Self::DeleteMessage { channel, message });
+      }
+      if let (Method::Patch, ["channels", channel, "messages", message]) = (method, &parts[..])
+         && let (Ok(channel), Ok(message)) = (channel.parse(), message.parse())
+         && let Ok(edit) = serde_json::from_slice::<Flags>(body)
+      {
+         return Some(Self::SuppressEmbeds {
+            channel,
+            message,
+            suppressed: edit.flags & SUPPRESS_EMBEDS != 0,
+         });
       }
       Some(Self::Other {
          method,
@@ -90,6 +120,13 @@ impl Event {
    }
 }
 
+const SUPPRESS_EMBEDS: u64 = 1 << 2;
+
+#[derive(Serialize)]
+struct Embed {
+   url: String,
+}
+
 #[derive(Serialize)]
 struct Author {
    id:       String,
@@ -108,6 +145,8 @@ pub struct Message {
    guild_id:   Option<String>,
    #[serde(skip_serializing_if = "Option::is_none")]
    nonce:      Option<String>,
+   flags:      u64,
+   embeds:     Vec<Embed>,
 }
 
 impl Message {
@@ -125,6 +164,8 @@ impl Message {
          content:    String::new(),
          guild_id:   None,
          nonce:      None,
+         flags:      0,
+         embeds:     Vec::new(),
       }
    }
 
@@ -149,6 +190,23 @@ impl Message {
    #[must_use]
    pub fn saying(mut self, content: &str) -> Self {
       content.clone_into(&mut self.content);
+      self
+   }
+
+   /// With a link's preview under it.
+   #[must_use]
+   pub fn embed(mut self) -> Self {
+      self.embeds.push(Embed {
+         url: "https://example.com/".to_owned(),
+      });
+      self
+   }
+
+   /// With its embeds hidden, which also drops them from the message.
+   #[must_use]
+   pub fn suppressed(mut self) -> Self {
+      self.flags |= SUPPRESS_EMBEDS;
+      self.embeds.clear();
       self
    }
 
