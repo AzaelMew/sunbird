@@ -9,6 +9,7 @@ use std::{
 
 use phoenix_runtime::{
    Chosen,
+   CommandOutcome,
    Decoration,
    Gesture,
    MenuTarget,
@@ -19,10 +20,12 @@ use phoenix_runtime::{
    PageSpec,
    PluginState,
    Rendered,
+   arguments::Input,
    discord::{
       self,
       RequestAction,
    },
+   wasm::commands,
 };
 use serde::{
    Deserialize,
@@ -751,6 +754,21 @@ impl App {
       RECORDER.web(url, status, body);
    }
 
+   /// Runs the plugin's slash command `name` with `typed` after it, and
+   /// returns what it leaves to do. A reply is toasted.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin has no such command.
+   #[must_use]
+   pub fn command(&self, name: &str, typed: &str) -> CommandOutcome {
+      let open = RECORDER.discord(|discord| discord.open());
+      let outcome = commands::run(name, Input::Typed(typed), open)
+         .unwrap_or_else(|| panic!("the plugin has no /{name}"));
+      self.settle();
+      outcome
+   }
+
    /// The page the plugin has open.
    ///
    /// # Panics
@@ -1075,6 +1093,23 @@ impl Page<'_> {
          .into_iter()
          .map(|(_, label)| label)
          .collect()
+   }
+
+   /// Types `text` into its text box `input`, counted from 0 from the top.
+   ///
+   /// # Panics
+   ///
+   /// When it has no such box, or the plugin is still running ten seconds
+   /// later.
+   pub fn type_text(&self, input: usize, text: &str) {
+      let keys = self
+         .nodes()
+         .into_iter()
+         .filter(|node| matches!(node.kind, PageKind::Input { .. }))
+         .map(|node| node.key)
+         .collect::<Vec<u32>>();
+      phoenix_runtime::wasm_page_event(self.id, PageEvent::Typed(keys[input], text.to_owned()));
+      self.app.settle();
    }
 
    /// Presses its button `button`, counted from 0 as [`Page::buttons`]

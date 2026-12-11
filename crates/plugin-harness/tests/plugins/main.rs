@@ -12,6 +12,7 @@ mod clear_urls;
 mod emoji_spam;
 mod fix_embeds;
 mod game_activity_toggle;
+mod gif_names;
 mod gif_shuffle;
 mod message_latency;
 mod no_blocked_messages;
