@@ -98,6 +98,8 @@ pub enum Api {
    },
    /// The runtime's own read of the account's favorite GIFs.
    FavoriteGifs,
+   /// A read of the account's servers with their member counts.
+   ServerCounts,
    /// A message's flags edited to hide its embeds, or to show them again.
    SuppressEmbeds {
       channel:    u64,
@@ -189,6 +191,9 @@ impl Api {
             muted: set.muted,
             suppress_everyone: set.suppress_everyone,
          });
+      }
+      if method == Method::Get && path.starts_with("/users/@me/guilds?with_counts=true") {
+         return Some(Self::ServerCounts);
       }
       if (method, &parts[..]) == (Method::Get, &["users", "@me", "settings-proto", "2"]) {
          return Some(Self::FavoriteGifs);
@@ -503,7 +508,14 @@ impl Draft {
 pub struct Received {
    content:     String,
    #[serde(default)]
+   author:      ReceivedAuthor,
+   #[serde(default)]
    attachments: Vec<ReceivedFile>,
+}
+
+#[derive(Default, Deserialize)]
+struct ReceivedAuthor {
+   avatar_decoration_data: Option<AvatarDecoration>,
 }
 
 #[derive(Deserialize)]
@@ -516,6 +528,12 @@ struct ReceivedFile {
 const IS_SPOILER: u64 = 1 << 3;
 
 impl Received {
+   /// Its author's avatar still has its decoration.
+   #[must_use]
+   pub const fn decorated(&self) -> bool {
+      self.author.avatar_decoration_data.is_some()
+   }
+
    /// The names of its files that are hidden behind a spoiler.
    #[must_use]
    pub fn spoilered(&self) -> Vec<&str> {
@@ -587,11 +605,21 @@ struct File {
    content_type: &'static str,
 }
 
+#[derive(Serialize, Deserialize)]
+struct AvatarDecoration {
+   asset: String,
+}
+
 #[derive(Serialize)]
 struct Author {
    id:       String,
    username: String,
    bot:      bool,
+   #[serde(
+      rename = "avatar_decoration_data",
+      skip_serializing_if = "Option::is_none"
+   )]
+   frame:    Option<AvatarDecoration>,
 }
 
 /// A message as Discord's API and gateway spell one.
@@ -622,6 +650,7 @@ impl Message {
             id:       (ACCOUNT + 1).to_string(),
             username: "someone".to_owned(),
             bot:      false,
+            frame:    None,
          },
          content:    String::new(),
          guild_id:   None,
@@ -653,6 +682,15 @@ impl Message {
    #[must_use]
    pub fn saying(mut self, content: &str) -> Self {
       content.clone_into(&mut self.content);
+      self
+   }
+
+   /// From an author with a decoration around their avatar.
+   #[must_use]
+   pub fn decorated(mut self) -> Self {
+      self.author.frame = Some(AvatarDecoration {
+         asset: "a_sparkles".to_owned(),
+      });
       self
    }
 
@@ -786,6 +824,11 @@ impl App {
    #[must_use]
    pub fn user(&self) -> User {
       User(RECORDER.discord(Discord::add_user))
+   }
+
+   /// Sets Discord's language, like `de` or `en-GB`.
+   pub fn language(&self, language: &str) {
+      RECORDER.discord(|discord| discord.set_language(language));
    }
 
    /// Whether others see what the account plays, as its settings have it.
@@ -1160,6 +1203,18 @@ impl Server {
    pub fn muted(self) -> Self {
       RECORDER.discord(|discord| discord.mute_server(self.0));
       self
+   }
+
+   /// With `members` members, `online` of them online.
+   #[must_use]
+   pub fn population(self, members: u64, online: u64) -> Self {
+      RECORDER.discord(|discord| discord.set_counts(self.0, members, online));
+      self
+   }
+
+   #[must_use]
+   pub const fn id(self) -> u64 {
+      self.0
    }
 
    /// Whether its icon shows the unread dot.

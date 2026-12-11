@@ -402,11 +402,16 @@ impl Platform for Recorder {
          String::from_utf8_lossy(&body)
       ));
       let request = Api::parse(method, path, &body).ok_or(DiscordError::Unsupported)?;
-      if request == Api::FavoriteGifs {
+      let read = match request {
+         Api::FavoriteGifs => Some(self.with(|state| state.discord.favorites_reply())),
+         Api::ServerCounts => Some(self.with(|state| state.discord.counted_reply())),
+         _ => None,
+      };
+      if let Some(body) = read {
          return Ok(Response {
-            status:  200,
+            status: 200,
             headers: Vec::new(),
-            body:    self.with(|state| state.discord.favorites_reply()),
+            body,
          });
       }
 

@@ -51,6 +51,8 @@ struct Server {
    muted:    bool,
    channels: Vec<u64>,
    members:  Vec<(u64, Member)>,
+   /// How many members it has, and how many of them are online.
+   counts:   (u64, u64),
 }
 
 #[derive(Default)]
@@ -76,6 +78,8 @@ pub struct Discord {
    online:    Vec<u64>,
    /// Others do not see what the account plays.
    hidden:    bool,
+   /// The language Discord is set to, American English when empty.
+   language:  String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -103,6 +107,20 @@ struct MuteState {
 #[derive(Serialize, Deserialize)]
 struct MuteSettings {
    state: MuteState,
+}
+
+/// What `get_locale` answers.
+#[derive(Serialize, Deserialize)]
+struct Locale {
+   locale: String,
+}
+
+/// A server as `GET /users/@me/guilds?with_counts=true` lists one.
+#[derive(Serialize)]
+struct Counted {
+   id:                         String,
+   approximate_member_count:   u64,
+   approximate_presence_count: u64,
 }
 
 /// The settings `get_settings` answers with that this Discord plays.
@@ -139,6 +157,7 @@ enum Command {
    ListUnreadChannels,
    GuildMuteSettings { guild_id: String },
    AckGuilds { guild_ids: Vec<String> },
+   GetLocale,
    GetSettings,
    SetSetting { key: SettingKey, value: bool },
    ListRelationships { filter: RelationshipFilter },
@@ -152,6 +171,7 @@ pub enum Reply {
    GuildMuteSettings,
    GetSettings,
    ListRelationships,
+   GetLocale,
 }
 
 impl FromStr for Reply {
@@ -163,6 +183,7 @@ impl FromStr for Reply {
          "list_unread_channels" => Ok(Self::ListUnreadChannels),
          "guild_mute_settings" => Ok(Self::GuildMuteSettings),
          "get_settings" => Ok(Self::GetSettings),
+         "get_locale" => Ok(Self::GetLocale),
          "list_relationships" => Ok(Self::ListRelationships),
          _ => Err(()),
       }
@@ -217,6 +238,10 @@ impl Reply {
          },
          Self::GetSettings => {
             serde_ignored::deserialize::<_, _, Answer<Settings>>(json, &mut seen)
+               .map_err(|err| Drift::of(&err))?;
+         },
+         Self::GetLocale => {
+            serde_ignored::deserialize::<_, _, Answer<Locale>>(json, &mut seen)
                .map_err(|err| Drift::of(&err))?;
          },
          Self::ListRelationships => {
@@ -353,6 +378,32 @@ impl Discord {
       !self.hidden
    }
 
+   pub fn set_language(&mut self, language: &str) {
+      language.clone_into(&mut self.language);
+   }
+
+   pub fn set_counts(&mut self, server: u64, members: u64, online: u64) {
+      if let Some((_, server)) = self.servers.iter_mut().find(|(id, _)| *id == server) {
+         server.counts = (members, online);
+      }
+   }
+
+   /// What `GET /users/@me/guilds?with_counts=true` answers.
+   pub fn counted_reply(&self) -> Vec<u8> {
+      let servers = self
+         .servers
+         .iter()
+         .map(|(id, server)| {
+            Counted {
+               id:                         id.to_string(),
+               approximate_member_count:   server.counts.0,
+               approximate_presence_count: server.counts.1,
+            }
+         })
+         .collect::<Vec<Counted>>();
+      serde_json::to_vec(&servers).unwrap_or_default()
+   }
+
    pub fn favorite(&mut self, url: &str) {
       self.favorites.push(url.to_owned());
    }
@@ -391,6 +442,7 @@ impl Discord {
          muted:    false,
          channels: Vec::new(),
          members:  Vec::new(),
+         counts:   (0, 0),
       }));
       id
    }
@@ -656,6 +708,16 @@ impl Discord {
          Command::AckGuilds { guild_ids } => {
             self.ack(&guild_ids);
             return Some("null".to_owned());
+         },
+         Command::GetLocale => {
+            let locale = if self.language.is_empty() {
+               "en-US"
+            } else {
+               &self.language
+            };
+            serde_json::to_string(&Locale {
+               locale: locale.to_owned(),
+            })
          },
          Command::GetSettings => {
             serde_json::to_string(&Settings {
