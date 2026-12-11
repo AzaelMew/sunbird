@@ -634,6 +634,19 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "header text",
+      families: DESKTOP,
+      run:      |ix| {
+         if !redraw_desktop(ix) {
+            return Ok("unsupported desktop target".to_owned());
+         }
+         header::message_header(ix)
+            .and_then(|found| header::node_text(ix, &found))
+            .map(|found| format!("{found:x?}"))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "composer gift",
       families: DESKTOP,
       run:      |ix| composer::composer_gift(ix).map(|patch| format!("{patch:x?}")),

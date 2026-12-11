@@ -1035,17 +1035,7 @@ mod arm64 {
          return row;
       }
       match std::panic::catch_unwind(|| MEMBERS.lookup(user_id)) {
-         Ok(Some(drawn)) => {
-            crate::headers::arm64::append_icons_to(
-               row,
-               drawn
-                  .into_iter()
-                  .flat_map(|item| item.icons)
-                  .map(|icon| (icon.path(), icon.color))
-                  .collect(),
-               super::ICON_SIZE,
-            )
-         },
+         Ok(Some(drawn)) => crate::headers::arm64::append_to_node(row, drawn, super::ICON_SIZE),
          _ => row,
       }
    }
