@@ -99,6 +99,8 @@ struct State {
    /// The links the plugins opened in the browser.
    opened:   Vec<String>,
    copied:   Vec<String>,
+   /// The themes and fonts the plugins have on.
+   looks:    Vec<(u64, Look)>,
    /// The tweaks the plugins hold.
    tweaks:   Vec<(u64, Tweak)>,
    /// The parts of Discord the plugins keep hidden, by the host's id.
@@ -198,6 +200,7 @@ impl Recorder {
             toasts:   Vec::new(),
             opened:   Vec::new(),
             copied:   Vec::new(),
+            looks:    Vec::new(),
             tweaks:   Vec::new(),
             hidden:   Vec::new(),
             web:      Vec::new(),
@@ -282,6 +285,10 @@ impl Recorder {
 
    pub fn hidden(&self) -> Vec<String> {
       self.with(|state| state.hidden.iter().map(|(_, id)| id.clone()).collect())
+   }
+
+   pub fn looks(&self) -> Vec<Look> {
+      self.with(|state| state.looks.iter().map(|(_, look)| look.clone()).collect())
    }
 
    pub fn opened(&self) -> Vec<String> {
@@ -587,6 +594,7 @@ impl Platform for Recorder {
    fn drop_look(&self, id: u64) {
       record(format!("drop_look {id:?}"));
       self.free(&format!("look {id}"));
+      self.with(|state| state.looks.retain(|(known, _)| *known != id));
    }
 
    fn action_removed(&self, action: &WasmAction) {
@@ -717,6 +725,7 @@ impl Platform for Recorder {
          return Err(LookError::NotOnThisPlatform);
       }
       self.keep(format!("look {id}"));
+      self.with(|state| state.looks.push((id, look.clone())));
       Ok(())
    }
 

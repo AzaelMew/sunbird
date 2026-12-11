@@ -12,6 +12,7 @@ use phoenix_runtime::{
    CommandOutcome,
    Decoration,
    Gesture,
+   Look,
    MenuTarget,
    MountSlot,
    PageEvent,
@@ -786,6 +787,12 @@ impl App {
       RECORDER.hidden()
    }
 
+   /// The themes and fonts the plugin has on, oldest first.
+   #[must_use]
+   pub fn looks(&self) -> Vec<Look> {
+      RECORDER.looks()
+   }
+
    /// The page the plugin has open.
    ///
    /// # Panics
@@ -1171,6 +1178,15 @@ impl Setting<'_> {
    /// When the plugin is still running ten seconds later.
    pub fn pick(&self, value: &str) {
       self.choose(Chosen::Text(value.to_owned()));
+   }
+
+   /// Sets its number to `value`.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin is still running ten seconds later.
+   pub fn number(&self, value: f64) {
+      self.choose(Chosen::Number(value));
    }
 
    /// Flips its switch.
