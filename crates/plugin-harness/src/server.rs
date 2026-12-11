@@ -21,6 +21,10 @@ use std::{
       Arc,
       Mutex,
       PoisonError,
+      atomic::{
+         AtomicU32,
+         Ordering,
+      },
    },
    thread,
    time::{
@@ -141,8 +145,41 @@ fn send<T: Serialize>(stream: &mut TcpStream, first: bool, frame: &Frame<'_, T>)
    stream.write_all(&out)
 }
 
+/// The Discord served, and the gateway connections it pushes events down.
+#[derive(Default)]
+struct Served {
+   discord:  Mutex<Discord>,
+   /// Every write to a gateway connection holds this, so a pushed event never
+   /// lands inside another frame.
+   gateways: Mutex<Vec<TcpStream>>,
+   sequence: AtomicU32,
+   /// The channel and user of `POST /harness/say`.
+   speaker:  (u64, u64),
+}
+
+impl Served {
+   /// Dispatches event `name` to every client connected.
+   fn push(&self, name: &str, event: String) -> io::Result<()> {
+      let event = RawValue::from_string(event)?;
+      let frame = Frame {
+         op: 0,
+         t:  Some(name),
+         s:  Some(self.sequence.fetch_add(1, Ordering::Relaxed) + 2),
+         d:  Some(event),
+      };
+      self
+         .gateways
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .retain_mut(|stream| send(stream, false, &frame).is_ok());
+      Ok(())
+   }
+}
+
 /// Plays the gateway to one client until it hangs up.
-fn gateway(mut stream: TcpStream, discord: &Mutex<Discord>) -> io::Result<()> {
+fn gateway(mut stream: TcpStream, world: &Served) -> io::Result<()> {
+   let discord = &world.discord;
+   let writing = || world.gateways.lock().unwrap_or_else(PoisonError::into_inner);
    send(&mut stream, true, &Frame {
       op: 10,
       t:  None,
@@ -151,6 +188,7 @@ fn gateway(mut stream: TcpStream, discord: &Mutex<Discord>) -> io::Result<()> {
          heartbeat_interval: 41_250,
       }),
    })?;
+   writing().push(stream.try_clone()?);
 
    loop {
       let (opcode, payload) = message(&mut stream)?;
@@ -164,6 +202,7 @@ fn gateway(mut stream: TcpStream, discord: &Mutex<Discord>) -> io::Result<()> {
          // 40 is the heartbeat 2498 sends, with its connection quality. Left
          // unanswered, the client closes with 4000 and connects again.
          1 | 40 => {
+            let _writing = writing();
             send(&mut stream, false, &Frame::<()> {
                op: 11,
                t:  None,
@@ -177,6 +216,7 @@ fn gateway(mut stream: TcpStream, discord: &Mutex<Discord>) -> io::Result<()> {
                .unwrap_or_else(PoisonError::into_inner)
                .ready()
                .and_then(|ready| RawValue::from_string(ready).ok());
+            let _writing = writing();
             send(&mut stream, false, &Frame {
                op: 0,
                t:  Some("READY"),
@@ -190,7 +230,8 @@ fn gateway(mut stream: TcpStream, discord: &Mutex<Discord>) -> io::Result<()> {
 }
 
 /// Answers one connection: an API request, or the gateway's upgrade.
-fn answer(mut stream: TcpStream, discord: &Mutex<Discord>) -> io::Result<()> {
+fn answer(mut stream: TcpStream, world: &Served) -> io::Result<()> {
+   let discord = &world.discord;
    let mut head = Vec::new();
    let mut byte = [0];
    while !head.ends_with(b"\r\n\r\n") {
@@ -201,12 +242,13 @@ fn answer(mut stream: TcpStream, discord: &Mutex<Discord>) -> io::Result<()> {
    let mut lines = head.lines();
    let mut request = lines.next().unwrap_or_default().split(' ');
    let (method, target) = (request.next(), request.next().unwrap_or_default());
-   let key = lines.find_map(|line| {
-      let (name, value) = line.split_once(':')?;
-      name
-         .eq_ignore_ascii_case("sec-websocket-key")
-         .then(|| value.trim())
-   });
+   let header = |wanted: &str| {
+      head.lines().find_map(|line| {
+         let (name, value) = line.split_once(':')?;
+         name.eq_ignore_ascii_case(wanted).then(|| value.trim())
+      })
+   };
+   let key = header("sec-websocket-key");
 
    // Discord's QR login asks for another gateway, which nothing plays.
    if let Some(key) = key.filter(|_| target.contains("compress=zstd-stream")) {
@@ -219,10 +261,26 @@ fn answer(mut stream: TcpStream, discord: &Mutex<Discord>) -> io::Result<()> {
          "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: \
           Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
       )?;
-      return gateway(stream, discord);
+      return gateway(stream, world);
    }
 
    let path = target.split('?').next().unwrap_or_default();
+   if (method, path) == (Some("POST"), "/harness/say") {
+      let len = header("content-length").and_then(|len| len.parse::<usize>().ok());
+      let mut content = vec![0; len.unwrap_or_default().min(BLOCK)];
+      stream.read_exact(&mut content)?;
+      let (channel, author) = world.speaker;
+      let created = {
+         let mut discord = discord.lock().unwrap_or_else(PoisonError::into_inner);
+         let id = discord.say(channel, author, &String::from_utf8_lossy(&content));
+         discord.created(id)
+      };
+      if let Some(created) = created {
+         world.push("MESSAGE_CREATE", created)?;
+      }
+      return stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+   }
+
    let route = path
       .strip_prefix("/api/v9/")
       .unwrap_or_default()
@@ -311,12 +369,16 @@ pub fn serve(address: &str) -> io::Result<()> {
    discord.say(channel, friend, "hello from the harness");
 
    let listener = TcpListener::bind(address)?;
-   let discord = Arc::new(Mutex::new(discord));
+   let world = Arc::new(Served {
+      discord: Mutex::new(discord),
+      speaker: (channel, friend),
+      ..Served::default()
+   });
    for stream in listener.incoming() {
-      let (stream, discord) = (stream?, Arc::clone(&discord));
+      let (stream, world) = (stream?, Arc::clone(&world));
       thread::spawn(move || {
          // A client that hangs up mid-request is its own business.
-         let _ = answer(stream, &discord);
+         let _ = answer(stream, &world);
       });
    }
    Ok(())

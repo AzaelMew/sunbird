@@ -1013,6 +1013,13 @@ struct Shown<'discord> {
    flags:            u32,
 }
 
+#[derive(Serialize)]
+struct Created<'discord> {
+   #[serde(flatten)]
+   shown:    Shown<'discord>,
+   guild_id: Option<String>,
+}
+
 impl Discord {
    /// `author` says `content` in `channel`.
    pub fn say(&mut self, channel: u64, author: u64, content: &str) -> u64 {
@@ -1024,6 +1031,41 @@ impl Discord {
          content: content.to_owned(),
       });
       id
+   }
+
+   fn shown<'discord>(&'discord self, said: &'discord Said) -> Shown<'discord> {
+      Shown {
+         id:               said.id.to_string(),
+         channel_id:       said.channel.to_string(),
+         author:           self.person(said.author),
+         content:          &said.content,
+         timestamp:        STAMP,
+         edited_timestamp: None,
+         tts:              false,
+         mention_everyone: false,
+         mentions:         [],
+         mention_roles:    [],
+         attachments:      [],
+         embeds:           [],
+         pinned:           false,
+         r#type:           0,
+         flags:            0,
+      }
+   }
+
+   /// The `MESSAGE_CREATE` the gateway sends for message `id`.
+   #[must_use]
+   pub fn created(&self, id: u64) -> Option<String> {
+      let said = self.said.iter().find(|said| said.id == id)?;
+      let guild = self
+         .servers
+         .iter()
+         .find(|(_, server)| server.channels.contains(&said.channel));
+      serde_json::to_string(&Created {
+         shown:    self.shown(said),
+         guild_id: guild.map(|(id, _)| id.to_string()),
+      })
+      .ok()
    }
 
    fn person(&self, user: u64) -> Person<'_> {
@@ -1063,25 +1105,7 @@ impl Discord {
          .iter()
          .rev()
          .filter(|said| said.channel == channel)
-         .map(|said| {
-            Shown {
-               id:               said.id.to_string(),
-               channel_id:       channel.to_string(),
-               author:           self.person(said.author),
-               content:          &said.content,
-               timestamp:        STAMP,
-               edited_timestamp: None,
-               tts:              false,
-               mention_everyone: false,
-               mentions:         [],
-               mention_roles:    [],
-               attachments:      [],
-               embeds:           [],
-               pinned:           false,
-               r#type:           0,
-               flags:            0,
-            }
-         })
+         .map(|said| self.shown(said))
          .collect::<Vec<Shown<'_>>>();
       serde_json::to_vec(&shown).unwrap_or_default()
    }

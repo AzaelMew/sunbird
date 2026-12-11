@@ -155,5 +155,10 @@ pkgs.testers.runNixOSTest {
     machine.sleep(10)
     print(machine.succeed(f"{probe} canary ${plugins}/plugins/canary.wasm"))
     print(machine.succeed(f"{probe} buttons"))
+
+    machine.succeed("curl -fsS -X POST -d 'pushed by the harness' http://127.0.0.1:8080/harness/say")
+    events = f"curl -fsS -H 'X-Sunbird-Token: {token}' 'http://127.0.0.1:4242/events?match=MESSAGE_CREATE'"
+    machine.wait_until_succeeds(f"{events} | grep -q MESSAGE_CREATE", timeout=20)
+    print(machine.succeed(probe))
   '';
 }
