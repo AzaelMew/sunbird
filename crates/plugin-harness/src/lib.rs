@@ -4,18 +4,24 @@
 //! gateway, and on a platform that records every call and refuses the ones
 //! the client it stands in for lacks. [`Session`] is one plugin started that
 //! way, and [`App`] drives one as a user would for a plugin's own tests,
-//! written with [`scenario!`] in `plugins/<name>/tests.rs`.
+//! written with [`scenario!`] in `tests/plugins/<name>.rs`.
 
 mod app;
 mod calls;
+mod discord;
 mod recorder;
 mod session;
 
 pub use app::{
    Action,
+   Api,
    App,
+   Button,
+   Channel,
+   Event,
    Message,
    Method,
+   Server,
    run,
 };
 pub use recorder::Host;

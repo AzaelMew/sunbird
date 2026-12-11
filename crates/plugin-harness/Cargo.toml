@@ -21,6 +21,7 @@ syn             = { features = [ "full" ], workspace = true }
 # build's events.
 [[test]]
 name = "plugins"
+path = "tests/plugins/main.rs"
 test = false
 
 [lints]

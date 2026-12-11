@@ -187,8 +187,8 @@ androidChecks
 // androidLocators
 // pluginChecks
 // {
-  # Each plugin's own tests, plugins/<name>/tests.rs, as every client on its pinned build and on
-  # the build before it.
+  # Each plugin's own tests, crates/plugin-harness/tests/plugins/<name>.rs, as every client on
+  # its pinned build and on the build before it.
   plugin-tests = craneNightly.mkCargoDerivation (
     common
     // {

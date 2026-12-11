@@ -27,6 +27,7 @@ use phoenix_runtime::{
    Holding,
    Look,
    LookError,
+   MenuTarget,
    MountSlot,
    Notice,
    PageControl,
@@ -66,8 +67,9 @@ use rquickjs::{
 };
 
 use crate::{
-   app::Method,
+   app::Api,
    calls,
+   discord::Discord,
 };
 
 /// The signed-in user every run sees.
@@ -82,12 +84,15 @@ struct State {
    host:     Host,
    /// The optional calls `host`'s client has.
    calls:    BTreeSet<String>,
-   /// Message menu rows by label.
-   actions:  Vec<(String, u64)>,
+   /// Menu rows by the menu they sit in, with their labels.
+   actions:  Vec<(MenuTarget, String, u64)>,
    /// The status each scripted Discord request gets.
-   replies:  Vec<(Method, String, u16)>,
-   requests: Vec<(Method, String)>,
+   replies:  Vec<(Api, u16)>,
+   requests: Vec<Api>,
    toasts:   Vec<String>,
+   /// Mounted buttons by slot, with their labels.
+   buttons:  Vec<(MountSlot, String, u64)>,
+   discord:  Discord,
 }
 
 impl State {
@@ -169,6 +174,8 @@ impl Recorder {
             replies:  Vec::new(),
             requests: Vec::new(),
             toasts:   Vec::new(),
+            buttons:  Vec::new(),
+            discord:  Discord::default(),
          }
       }))
    }
@@ -183,22 +190,40 @@ impl Recorder {
       Ok(())
    }
 
-   pub fn reply(&self, method: Method, path: &str, status: u16) {
-      self.with(|state| state.replies.push((method, path.to_owned(), status)));
+   pub fn reply(&self, request: Api, status: u16) {
+      self.with(|state| state.replies.push((request, status)));
    }
 
-   pub fn action(&self, label: &str) -> Option<u64> {
+   /// The id and label of the row the plugins last added to `menu`.
+   pub fn action(&self, menu: MenuTarget) -> Option<(u64, String)> {
       self.with(|state| {
          state
             .actions
             .iter()
             .rev()
-            .find(|(known, _)| known == label)
-            .map(|(_, id)| *id)
+            .find(|(known, ..)| *known == menu)
+            .map(|(_, label, id)| (*id, label.clone()))
       })
    }
 
-   pub fn requests(&self) -> Vec<(Method, String)> {
+   /// The id and label of the button the plugins last mounted in `slot`.
+   pub fn button(&self, slot: MountSlot) -> Option<(u64, String)> {
+      self.with(|state| {
+         state
+            .buttons
+            .iter()
+            .rev()
+            .find(|(known, ..)| *known == slot)
+            .map(|(_, label, id)| (*id, label.clone()))
+      })
+   }
+
+   /// Runs `run` on the Discord the plugins talk to.
+   pub fn discord<R>(&self, run: impl FnOnce(&mut Discord) -> R) -> R {
+      self.with(|state| run(&mut state.discord))
+   }
+
+   pub fn requests(&self) -> Vec<Api> {
       self.with(|state| state.requests.clone())
    }
 
@@ -269,15 +294,16 @@ impl Platform for Recorder {
          "discord {method} {path} {}",
          String::from_utf8_lossy(&body)
       ));
-      let method = Method::named(method).ok_or(DiscordError::Unsupported)?;
+      let request = Api::parse(method, path).ok_or(DiscordError::Unsupported)?;
       let status = self.with(|state| {
-         state.requests.push((method, path.to_owned()));
-         state
+         let status = state
             .replies
             .iter()
             .rev()
-            .find(|(known, at, _)| *known == method && at == path)
-            .map(|(.., status)| *status)
+            .find(|(known, _)| *known == request)
+            .map(|(_, status)| *status);
+         state.requests.push(request);
+         status
       });
       Ok(Response {
          status:  i32::from(status.ok_or(DiscordError::NoSession)?),
@@ -288,6 +314,19 @@ impl Platform for Recorder {
 
    fn authorize(&self, _request: &Authorization) -> Result<String, DiscordError> {
       Err(DiscordError::Unsupported)
+   }
+
+   fn command(&self, name: &str, request: &str) -> Result<String, DiscordError> {
+      if !self.asked("command", format!("command {request}")) {
+         return Err(DiscordError::NoCommands);
+      }
+      let ok = self.with(|state| state.discord.command(request));
+      ok.map(|ok| format!(r#"{{"ok":{ok}}}"#))
+         .ok_or_else(|| {
+            DiscordError::CommandPending {
+               name: name.to_owned(),
+            }
+         })
    }
 
    fn front_account(&self) -> FrontAccount {
@@ -337,7 +376,11 @@ impl Platform for Recorder {
          return Err(UiRefusal::NotOnThisPlatform);
       }
       self.keep(format!("action {}", action.id));
-      self.with(|state| state.actions.push((action.row.label.clone(), action.id)));
+      self.with(|state| {
+         state
+            .actions
+            .push((action.target, action.row.label.clone(), action.id));
+      });
       Ok(())
    }
 
@@ -451,6 +494,7 @@ impl Platform for Recorder {
          return Err(UiRefusal::NotOnThisPlatform);
       }
       self.keep(format!("button {id}"));
+      self.with(|state| state.buttons.push((slot, button.label.clone(), id)));
       Ok(())
    }
 

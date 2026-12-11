@@ -8,12 +8,15 @@ use std::{
 
 use phoenix_runtime::{
    Decoration,
+   MenuTarget,
+   MountSlot,
    PluginState,
    Rendered,
 };
 use serde::Serialize;
 
 use crate::{
+   discord::Discord,
    recorder::{
       ACCOUNT,
       Host,
@@ -38,21 +41,52 @@ pub enum Method {
    Delete,
 }
 
-impl Method {
-   const ALL: [Self; 5] = [Self::Get, Self::Post, Self::Put, Self::Patch, Self::Delete];
+/// A request to Discord's API.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Api {
+   DeleteMessage { channel: u64, message: u64 },
+   /// One with no name here yet.
+   Other { method: Method, path: String },
+}
 
-   pub(crate) const fn name(self) -> &'static str {
-      match self {
-         Self::Get => "GET",
-         Self::Post => "POST",
-         Self::Put => "PUT",
-         Self::Patch => "PATCH",
-         Self::Delete => "DELETE",
+impl Api {
+   pub(crate) fn parse(method: &str, path: &str) -> Option<Self> {
+      let method = match method {
+         "GET" => Method::Get,
+         "POST" => Method::Post,
+         "PUT" => Method::Put,
+         "PATCH" => Method::Patch,
+         "DELETE" => Method::Delete,
+         _ => return None,
+      };
+      let parts = path.trim_matches('/').split('/').collect::<Vec<&str>>();
+      if let (Method::Delete, ["channels", channel, "messages", message]) = (method, &parts[..])
+         && let (Ok(channel), Ok(message)) = (channel.parse(), message.parse())
+      {
+         return Some(Self::DeleteMessage { channel, message });
       }
+      Some(Self::Other {
+         method,
+         path: path.to_owned(),
+      })
    }
+}
 
-   pub(crate) fn named(name: &str) -> Option<Self> {
-      Self::ALL.into_iter().find(|method| method.name() == name)
+/// A gateway event Discord sends about a message.
+#[derive(Clone, Copy, Debug)]
+pub enum Event {
+   MessageCreate,
+   MessageUpdate,
+   MessageDelete,
+}
+
+impl Event {
+   const fn name(self) -> &'static str {
+      match self {
+         Self::MessageCreate => "MESSAGE_CREATE",
+         Self::MessageUpdate => "MESSAGE_UPDATE",
+         Self::MessageDelete => "MESSAGE_DELETE",
+      }
    }
 }
 
@@ -140,39 +174,77 @@ impl App {
       ACCOUNT
    }
 
-   /// Answers the plugin's `method path` requests to Discord with `status`
-   /// from here on. Without an answer a request fails as it does offline.
-   pub fn reply(&self, method: Method, path: &str, status: u16) {
-      RECORDER.reply(method, path, status);
+   /// Answers the plugin's `request` to Discord with `status` from here on.
+   /// Without an answer a request fails as it does offline.
+   pub fn reply(&self, request: Api, status: u16) {
+      RECORDER.reply(request, status);
    }
 
-   /// The message menu row labelled `label`.
+   /// The row the plugin added to the message menu.
    ///
    /// # Panics
    ///
-   /// When the plugin added no such row.
+   /// When the plugin added none.
    #[must_use]
-   pub fn action(&self, label: &str) -> Action<'_> {
-      let id = RECORDER.action(label).unwrap_or_else(|| {
+   pub fn action(&self) -> Action<'_> {
+      let (id, label) = RECORDER.action(MenuTarget::Message).unwrap_or_else(|| {
          panic!(
-            "no message action {label:?} as {}, the plugin called:\n{}",
+            "no message menu row as {}, the plugin called:\n{}",
             self.host,
             self.session.trace().join("\n")
          )
       });
-      Action { app: self, id }
+      Action {
+         app: self,
+         id,
+         label,
+      }
    }
 
-   /// Delivers gateway event `event`, like `MESSAGE_CREATE`, with `message`.
+   /// The button the plugin mounted in `slot`.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin mounted none there.
+   #[must_use]
+   pub fn button(&self, slot: MountSlot) -> Button<'_> {
+      let (id, label) = RECORDER.button(slot).unwrap_or_else(|| {
+         panic!(
+            "no button in {slot:?} as {}, the plugin called:\n{}",
+            self.host,
+            self.session.trace().join("\n")
+         )
+      });
+      Button {
+         app: self,
+         id,
+         label,
+      }
+   }
+
+   /// A new server the account is in, with no channels.
+   #[must_use]
+   pub fn server(&self) -> Server {
+      Server(RECORDER.discord(Discord::add_server))
+   }
+
+   /// A new DM.
+   #[must_use]
+   pub fn dm(&self) -> Channel {
+      Channel(RECORDER.discord(|discord| discord.add_channel(None)))
+   }
+
+   /// Delivers gateway event `event` with `message`.
    ///
    /// # Panics
    ///
    /// When the Discord build has no such event.
-   pub fn gateway(&self, event: &str, message: &Message) {
-      let frame = format!(r#"{{"t":{event:?},"d":{}}}"#, message.json());
+   pub fn gateway(&self, event: Event, message: &Message) {
+      let frame = format!(r#"{{"t":{:?},"d":{}}}"#, event.name(), message.json());
       assert!(
          self.session.receive(&frame).expect("the plugin settles"),
-         "the Discord build has no {event}"
+         "the Discord build has no {}",
+         event.name()
       );
    }
 
@@ -184,7 +256,7 @@ impl App {
 
    /// The requests the plugin sent to Discord's API, in order.
    #[must_use]
-   pub fn requests(&self) -> Vec<(Method, String)> {
+   pub fn requests(&self) -> Vec<Api> {
       RECORDER.requests()
    }
 
@@ -195,13 +267,100 @@ impl App {
    }
 }
 
+/// A server the account is in.
+#[derive(Clone, Copy)]
+pub struct Server(u64);
+
+impl Server {
+   /// A new text channel in it.
+   #[must_use]
+   pub fn channel(self) -> Channel {
+      Channel(RECORDER.discord(|discord| discord.add_channel(Some(self.0))))
+   }
+
+   #[must_use]
+   pub fn muted(self) -> Self {
+      RECORDER.discord(|discord| discord.mute_server(self.0));
+      self
+   }
+
+   /// Whether its icon shows the unread dot.
+   #[must_use]
+   pub fn unread(self) -> bool {
+      RECORDER.discord(|discord| discord.server_unread(self.0))
+   }
+
+   /// The number on its icon's badge.
+   #[must_use]
+   pub fn mentions(self) -> u32 {
+      RECORDER.discord(|discord| discord.server_mentions(self.0))
+   }
+}
+
+/// A channel or DM the account can read.
+#[derive(Clone, Copy)]
+pub struct Channel(u64);
+
+impl Channel {
+   #[must_use]
+   pub fn muted(self) -> Self {
+      RECORDER.discord(|discord| discord.mute_channel(self.0));
+      self
+   }
+
+   /// Someone posts a message in it.
+   pub fn message(self) {
+      RECORDER.discord(|discord| discord.post(self.0, 0));
+   }
+
+   /// Someone posts a message in it that mentions the account.
+   pub fn ping(self) {
+      RECORDER.discord(|discord| discord.post(self.0, 1));
+   }
+
+   #[must_use]
+   pub fn unread(self) -> bool {
+      RECORDER.discord(|discord| discord.channel_unread(self.0))
+   }
+}
+
+/// A button a plugin mounted.
+pub struct Button<'app> {
+   app:   &'app App,
+   id:    u64,
+   label: String,
+}
+
+impl Button<'_> {
+   #[must_use]
+   pub fn label(&self) -> &str {
+      &self.label
+   }
+
+   /// Presses the button and waits for the plugin to finish with it.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin is still running ten seconds later.
+   pub fn press(&self) {
+      phoenix_runtime::wasm_button_pressed(self.id);
+      self.app.session.wait().expect("the plugin settles");
+   }
+}
+
 /// A row a plugin added to the message menu.
 pub struct Action<'app> {
-   app: &'app App,
-   id:  u64,
+   app:   &'app App,
+   id:    u64,
+   label: String,
 }
 
 impl Action<'_> {
+   #[must_use]
+   pub fn label(&self) -> &str {
+      &self.label
+   }
+
    /// Whether the row shows in the menu of `message`.
    ///
    /// # Panics

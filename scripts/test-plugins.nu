@@ -1,5 +1,6 @@
 #!/usr/bin/env nu
-# Runs the plugins' own tests (plugins/<name>/tests.rs) with no Discord running.
+# Runs the plugins' own tests (crates/plugin-harness/tests/plugins/<name>.rs) with no Discord
+# running.
 #
 #   nu scripts/test-plugins.nu --linux ~/discord/bin/discord-phoenix quick_delete
 #
@@ -35,7 +36,11 @@ def main [
          | save --force ($out | path join events $"($client.host).events")
    }
 
-   let tested = glob plugins/*/tests.rs | each { path dirname }
+   let tested = glob crates/plugin-harness/tests/plugins/*.rs
+      | path parse
+      | get stem
+      | where $it != main
+      | each {|name| $"plugins/($name | str replace --all _ -)" }
    ^($target | path join release plugin-pack) --dev ...$tested --out $"($out | path join plugins)/"
       | ignore
 

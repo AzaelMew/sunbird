@@ -38,7 +38,8 @@
 !crates/*/src/**/
 !crates/*/src/**/*.rs
 !crates/plugin-harness/tests/
-!crates/plugin-harness/tests/plugins.rs
+!crates/plugin-harness/tests/plugins/
+!crates/plugin-harness/tests/plugins/*.rs
 !crates/inject/testdata/
 !crates/inject/testdata/*.bin
 !crates/runtime/phoenix.d.ts
@@ -74,7 +75,6 @@
 !plugins/.cargo/config.toml
 !plugins/rust-toolchain.toml
 !plugins/Cargo.lock
-!plugins/*/tests.rs
 !plugins/Cargo.toml
 !plugins/*/Cargo.toml
 !plugins/*/manifest.ts
