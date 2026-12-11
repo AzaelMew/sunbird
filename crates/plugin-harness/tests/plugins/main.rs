@@ -5,6 +5,8 @@
 //! [`plugin_harness::Paths::from_env`] reads them, which
 //! `scripts/test-plugins.nu` sets up.
 
+mod clear_urls;
+mod fix_embeds;
 mod gif_shuffle;
 mod message_latency;
 mod no_reply_mention;
