@@ -504,6 +504,13 @@ impl Platform for Recorder {
 
    fn update_button(&self, id: u64, button: &ButtonSpec) {
       record(format!("update_button {id:?} {button:?}"));
+      self.with(|state| {
+         for (_, label, known) in &mut state.buttons {
+            if *known == id {
+               label.clone_from(&button.label);
+            }
+         }
+      });
    }
 
    fn unmount(&self, id: u64) {

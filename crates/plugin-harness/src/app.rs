@@ -624,6 +624,12 @@ impl App {
       User(RECORDER.discord(Discord::add_user))
    }
 
+   /// Whether others see what the account plays, as its settings have it.
+   #[must_use]
+   pub fn shows_game_activity(&self) -> bool {
+      RECORDER.discord(|discord| discord.shows_game())
+   }
+
    /// A new DM.
    #[must_use]
    pub fn dm(&self) -> Channel {
@@ -945,6 +951,11 @@ impl User {
    #[must_use]
    pub const fn id(self) -> u64 {
       self.0
+   }
+
+   /// Makes them a friend of the account who is online.
+   pub fn befriend(self) {
+      RECORDER.discord(|discord| discord.befriend(self.0));
    }
 }
 

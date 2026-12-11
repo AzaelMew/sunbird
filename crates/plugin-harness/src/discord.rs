@@ -72,6 +72,10 @@ pub struct Discord {
    open:      Option<u64>,
    /// The URLs of the account's favorite GIFs, in the picker's order.
    favorites: Vec<String>,
+   /// The friends who are online.
+   online:    Vec<u64>,
+   /// Others do not see what the account plays.
+   hidden:    bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -101,6 +105,32 @@ struct MuteSettings {
    state: MuteState,
 }
 
+/// The settings `get_settings` answers with that this Discord plays.
+#[derive(Serialize, Deserialize)]
+struct Settings {
+   show_current_game: bool,
+}
+
+/// A friend as `list_relationships` lists one.
+#[derive(Serialize, Deserialize)]
+struct Relationship {
+   user_id: String,
+   name:    String,
+   status:  String,
+}
+
+#[derive(Deserialize)]
+enum SettingKey {
+   #[serde(rename = "status.show_current_game")]
+   ShowCurrentGame,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RelationshipFilter {
+   Online,
+}
+
 /// The requests this Discord plays, as libdiscord spells them.
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -109,6 +139,9 @@ enum Command {
    ListUnreadChannels,
    GuildMuteSettings { guild_id: String },
    AckGuilds { guild_ids: Vec<String> },
+   GetSettings,
+   SetSetting { key: SettingKey, value: bool },
+   ListRelationships { filter: RelationshipFilter },
 }
 
 /// A command whose reply this Discord plays.
@@ -117,6 +150,8 @@ pub enum Reply {
    ListGuilds,
    ListUnreadChannels,
    GuildMuteSettings,
+   GetSettings,
+   ListRelationships,
 }
 
 impl FromStr for Reply {
@@ -127,6 +162,8 @@ impl FromStr for Reply {
          "list_guilds" => Ok(Self::ListGuilds),
          "list_unread_channels" => Ok(Self::ListUnreadChannels),
          "guild_mute_settings" => Ok(Self::GuildMuteSettings),
+         "get_settings" => Ok(Self::GetSettings),
+         "list_relationships" => Ok(Self::ListRelationships),
          _ => Err(()),
       }
    }
@@ -176,6 +213,14 @@ impl Reply {
          },
          Self::GuildMuteSettings => {
             serde_ignored::deserialize::<_, _, Answer<MuteSettings>>(json, &mut seen)
+               .map_err(|err| Drift::of(&err))?;
+         },
+         Self::GetSettings => {
+            serde_ignored::deserialize::<_, _, Answer<Settings>>(json, &mut seen)
+               .map_err(|err| Drift::of(&err))?;
+         },
+         Self::ListRelationships => {
+            serde_ignored::deserialize::<_, _, Answer<Vec<Relationship>>>(json, &mut seen)
                .map_err(|err| Drift::of(&err))?;
          },
       }
@@ -297,6 +342,15 @@ impl Discord {
 
    pub const fn open(&self) -> Option<u64> {
       self.open
+   }
+
+   /// Makes `user` a friend who is online.
+   pub fn befriend(&mut self, user: u64) {
+      self.online.push(user);
+   }
+
+   pub const fn shows_game(&self) -> bool {
+      !self.hidden
    }
 
    pub fn favorite(&mut self, url: &str) {
@@ -602,6 +656,34 @@ impl Discord {
          Command::AckGuilds { guild_ids } => {
             self.ack(&guild_ids);
             return Some("null".to_owned());
+         },
+         Command::GetSettings => {
+            serde_json::to_string(&Settings {
+               show_current_game: !self.hidden,
+            })
+         },
+         Command::SetSetting {
+            key: SettingKey::ShowCurrentGame,
+            value,
+         } => {
+            self.hidden = !value;
+            return Some("null".to_owned());
+         },
+         Command::ListRelationships {
+            filter: RelationshipFilter::Online,
+         } => {
+            let friends = self
+               .online
+               .iter()
+               .map(|user| {
+                  Relationship {
+                     user_id: user.to_string(),
+                     name:    format!("user {user}"),
+                     status:  "online".to_owned(),
+                  }
+               })
+               .collect::<Vec<Relationship>>();
+            serde_json::to_string(&friends)
          },
       };
       reply.ok()
