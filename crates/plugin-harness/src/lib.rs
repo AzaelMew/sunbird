@@ -33,6 +33,7 @@ pub use app::{
    Routine,
    Server,
    User,
+   UserAction,
    run,
 };
 pub use discord::Reply;

@@ -106,6 +106,13 @@ pub enum Api {
       message:    u64,
       suppressed: bool,
    },
+   /// A read of the frame Discord keeps of `user`'s stream in `channel`, a
+   /// call's when `server` is `None`.
+   StreamPreview {
+      user:    u64,
+      server:  Option<u64>,
+      channel: u64,
+   },
    /// One with no name here yet.
    Other {
       method: Method,
@@ -198,9 +205,29 @@ impl Api {
       if (method, &parts[..]) == (Method::Get, &["users", "@me", "settings-proto", "2"]) {
          return Some(Self::FavoriteGifs);
       }
+      if let (Method::Get, ["streams", stream, "preview"]) = (method, &parts[..]) {
+         return Self::stream(stream);
+      }
       Some(Self::Other {
          method,
          path: path.to_owned(),
+      })
+   }
+}
+
+impl Api {
+   /// The read of the stream Discord's API calls `key`.
+   fn stream(key: &str) -> Option<Self> {
+      let ids = key.split(':').collect::<Vec<&str>>();
+      let (server, channel, user) = match ids[..] {
+         ["guild", server, channel, user] => (Some(server.parse().ok()?), channel, user),
+         ["call", channel, user] => (None, channel, user),
+         _ => return None,
+      };
+      Some(Self::StreamPreview {
+         user: user.parse().ok()?,
+         server,
+         channel: channel.parse().ok()?,
       })
    }
 }
@@ -263,6 +290,13 @@ pub enum Change {
    Voice { user: u64, channel: Option<u64> },
    /// `user` is in voice channel `channel` with their microphone muted.
    VoiceMuted { user: u64, channel: u64 },
+   /// `user` shares their screen in voice channel `channel` of `server`, or
+   /// in a call with `None`.
+   Streaming {
+      user:    u64,
+      server:  Option<u64>,
+      channel: u64,
+   },
    /// The account joined server `server`, `ago` before now.
    Joined { server: u64, ago: Duration },
    /// Channel `channel` appears, marked age-restricted.
@@ -287,6 +321,10 @@ struct VoiceState {
    session: &'static str,
    #[serde(rename = "self_mute")]
    muted:   bool,
+   #[serde(rename = "guild_id", skip_serializing_if = "Option::is_none")]
+   server:  Option<String>,
+   #[serde(rename = "self_stream")]
+   streams: bool,
 }
 
 #[derive(Serialize)]
@@ -344,6 +382,8 @@ impl Change {
             channel: channel.map(|channel| channel.to_string()),
             session: SESSION,
             muted,
+            server: None,
+            streams: false,
          })
       };
       let (event, data) = match self {
@@ -359,6 +399,21 @@ impl Change {
          Self::Voice { user, channel } => ("VOICE_STATE_UPDATE", voice(user, channel, false)),
          Self::VoiceMuted { user, channel } => {
             ("VOICE_STATE_UPDATE", voice(user, Some(channel), true))
+         },
+         Self::Streaming {
+            user,
+            server,
+            channel,
+         } => {
+            let state = VoiceState {
+               user:    user.to_string(),
+               channel: Some(channel.to_string()),
+               session: SESSION,
+               muted:   false,
+               server:  server.map(|server| server.to_string()),
+               streams: true,
+            };
+            ("VOICE_STATE_UPDATE", serde_json::to_string(&state))
          },
          Self::Joined { server, ago } => {
             let guild = JoinedGuild {
@@ -817,6 +872,27 @@ impl App {
          )
       });
       Action {
+         app: self,
+         id,
+         label,
+      }
+   }
+
+   /// The row the plugin added to the menu on a user.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin added none.
+   #[must_use]
+   pub fn user_action(&self) -> UserAction<'_> {
+      let (id, label) = RECORDER.action(MenuTarget::User).unwrap_or_else(|| {
+         panic!(
+            "no user menu row as {}, the plugin called:\n{}",
+            self.host,
+            self.session.trace().join("\n")
+         )
+      });
+      UserAction {
          app: self,
          id,
          label,
@@ -1285,10 +1361,33 @@ impl User {
       self.0
    }
 
+   /// The link Discord answers a read of their stream's frame with.
+   #[must_use]
+   pub fn stream_frame(self) -> String {
+      stream_frame(self.0)
+   }
+
    /// Makes them a friend of the account who is online.
    pub fn befriend(self) {
       RECORDER.discord(|discord| discord.befriend(self.0));
    }
+}
+
+fn stream_frame(user: u64) -> String {
+   format!("https://media.discordapp.net/stream-previews/{user}.jpg")
+}
+
+/// Discord's answer to a read of the frame it keeps of `user`'s stream.
+pub fn stream_preview(user: u64) -> Vec<u8> {
+   #[derive(Serialize)]
+   struct Preview {
+      url: String,
+   }
+
+   serde_json::to_vec(&Preview {
+      url: stream_frame(user),
+   })
+   .expect("a preview is JSON")
 }
 
 /// A user in a server.
@@ -1380,6 +1479,21 @@ impl Page<'_> {
          .filter_map(|node| {
             match &node.kind {
                PageKind::Text { text, .. } => Some(text.as_str()),
+               _ => None,
+            }
+         })
+         .collect()
+   }
+
+   /// The links of its images, top to bottom.
+   #[must_use]
+   pub fn images(&self) -> Vec<&str> {
+      self
+         .nodes()
+         .into_iter()
+         .filter_map(|node| {
+            match &node.kind {
+               PageKind::Image { url, .. } => Some(url.as_str()),
                _ => None,
             }
          })
@@ -1555,6 +1669,42 @@ impl Action<'_> {
    /// When the plugin is still running ten seconds later.
    pub fn press_row(&self, row: u32, message: &Message) {
       phoenix_runtime::wasm_action_press(self.id, Some(row), &message.json());
+      self.app.settle();
+   }
+}
+
+/// A row a plugin added to the menu on a user.
+pub struct UserAction<'app> {
+   app:   &'app App,
+   id:    u64,
+   label: String,
+}
+
+impl UserAction<'_> {
+   #[must_use]
+   pub fn label(&self) -> &str {
+      &self.label
+   }
+
+   /// Whether the row shows in the menu on `user`.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin could not be asked.
+   #[must_use]
+   pub fn shown_on(&self, user: User) -> bool {
+      phoenix_runtime::wasm_menu_asked(self.id, MenuTarget::User, user.0)
+         .expect("the plugin answers whether its row shows")
+   }
+
+   /// Presses the row in the menu on `user` and waits for the plugin to
+   /// finish with it.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin is still running ten seconds later.
+   pub fn press(&self, user: User) {
+      phoenix_runtime::wasm_menu_press(self.id, None, MenuTarget::User, user.0);
       self.app.settle();
    }
 }
