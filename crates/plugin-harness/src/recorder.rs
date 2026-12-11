@@ -72,10 +72,7 @@ use rquickjs::{
 };
 
 use crate::{
-   app::{
-      Api,
-      stream_preview,
-   },
+   app::Api,
    calls,
    discord::Discord,
 };
@@ -418,10 +415,7 @@ impl Platform for Recorder {
          });
       }
 
-      let streamer = match request {
-         Api::StreamPreview { user, .. } => Some(user),
-         _ => None,
-      };
+      let answer = request.answer();
       let status = self.with(|state| {
          let status = state
             .replies
@@ -433,14 +427,10 @@ impl Platform for Recorder {
          status
       });
       let status = status.ok_or(DiscordError::NoSession)?;
-      let body = match streamer {
-         Some(user) if status == 200 => stream_preview(user),
-         _ => Vec::new(),
-      };
       Ok(Response {
-         status: i32::from(status),
+         status:  i32::from(status),
          headers: Vec::new(),
-         body,
+         body:    if status == 200 { answer } else { Vec::new() },
       })
    }
 

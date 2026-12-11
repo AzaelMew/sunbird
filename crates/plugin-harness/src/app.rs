@@ -113,6 +113,10 @@ pub enum Api {
       server:  Option<u64>,
       channel: u64,
    },
+   /// A read of `user`'s profile.
+   Profile {
+      user: u64,
+   },
    /// One with no name here yet.
    Other {
       method: Method,
@@ -205,6 +209,12 @@ impl Api {
       if (method, &parts[..]) == (Method::Get, &["users", "@me", "settings-proto", "2"]) {
          return Some(Self::FavoriteGifs);
       }
+      if let (Method::Get, ["users", user, rest]) = (method, &parts[..])
+         && rest.split('?').next() == Some("profile")
+         && let Ok(user) = user.parse()
+      {
+         return Some(Self::Profile { user });
+      }
       if let (Method::Get, ["streams", stream, "preview"]) = (method, &parts[..]) {
          return Self::stream(stream);
       }
@@ -229,6 +239,41 @@ impl Api {
          server,
          channel: channel.parse().ok()?,
       })
+   }
+
+   /// What Discord sends back with a 200 to this, empty for most.
+   pub(crate) fn answer(&self) -> Vec<u8> {
+      #[derive(Serialize)]
+      struct Preview {
+         url: String,
+      }
+      #[derive(Serialize)]
+      struct Profile {
+         user: ProfileUser,
+      }
+      #[derive(Serialize)]
+      struct ProfileUser {
+         id:       String,
+         username: &'static str,
+      }
+
+      let json = match *self {
+         Self::StreamPreview { user, .. } => {
+            serde_json::to_vec(&Preview {
+               url: stream_frame(user),
+            })
+         },
+         Self::Profile { user } => {
+            serde_json::to_vec(&Profile {
+               user: ProfileUser {
+                  id:       user.to_string(),
+                  username: "stranger",
+               },
+            })
+         },
+         _ => return Vec::new(),
+      };
+      json.expect("an answer is JSON")
    }
 }
 
@@ -561,13 +606,21 @@ impl Draft {
 /// A message as Discord took it from the gateway, after the plugin saw it.
 #[derive(Deserialize)]
 pub struct Received {
+   #[serde(default)]
    content:     String,
+   #[serde(default)]
+   mentions:    Vec<Mentioned>,
    #[serde(default)]
    author:      ReceivedAuthor,
    #[serde(default)]
    embeds:      Vec<ReceivedEmbed>,
    #[serde(default)]
    attachments: Vec<ReceivedFile>,
+}
+
+#[derive(Deserialize)]
+struct Mentioned {
+   id: String,
 }
 
 #[derive(Deserialize)]
@@ -590,6 +643,16 @@ struct ReceivedFile {
 const IS_SPOILER: u64 = 1 << 3;
 
 impl Received {
+   /// The users it says it mentions, which is who Discord can name in it.
+   #[must_use]
+   pub fn mentions(&self) -> Vec<u64> {
+      self
+         .mentions
+         .iter()
+         .filter_map(|user| user.id.parse().ok())
+         .collect()
+   }
+
    /// The titles of its previews, empty for one without.
    #[must_use]
    pub fn titles(&self) -> Vec<&str> {
@@ -1375,19 +1438,6 @@ impl User {
 
 fn stream_frame(user: u64) -> String {
    format!("https://media.discordapp.net/stream-previews/{user}.jpg")
-}
-
-/// Discord's answer to a read of the frame it keeps of `user`'s stream.
-pub fn stream_preview(user: u64) -> Vec<u8> {
-   #[derive(Serialize)]
-   struct Preview {
-      url: String,
-   }
-
-   serde_json::to_vec(&Preview {
-      url: stream_frame(user),
-   })
-   .expect("a preview is JSON")
 }
 
 /// A user in a server.

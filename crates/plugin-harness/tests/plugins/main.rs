@@ -52,5 +52,6 @@ mod text_replace;
 mod translate;
 mod typing_indicator;
 mod unsuppress_embeds;
+mod valid_user;
 mod view_raw;
 mod voice_indicator;
