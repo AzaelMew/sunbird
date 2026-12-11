@@ -154,5 +154,6 @@ pkgs.testers.runNixOSTest {
     )
     machine.sleep(10)
     print(machine.succeed(f"{probe} canary ${plugins}/plugins/canary.wasm"))
+    print(machine.succeed(f"{probe} buttons"))
   '';
 }
