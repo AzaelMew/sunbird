@@ -13,6 +13,10 @@ use phoenix_runtime::{
    Gesture,
    MenuTarget,
    MountSlot,
+   PageEvent,
+   PageKind,
+   PageNode,
+   PageSpec,
    PluginState,
    Rendered,
    discord::{
@@ -641,6 +645,27 @@ impl App {
       self.session.wait().expect("the plugin settles");
    }
 
+   /// The page the plugin has open.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin has none open.
+   #[must_use]
+   pub fn page(&self) -> Page<'_> {
+      let (id, spec) = RECORDER.page().unwrap_or_else(|| {
+         panic!(
+            "no page open as {}, the plugin called:\n{}",
+            self.host,
+            self.session.trace().join("\n")
+         )
+      });
+      Page {
+         app: self,
+         id,
+         spec,
+      }
+   }
+
    /// Lets `time` pass, for a plugin that sleeps, and waits for what it
    /// then does. A sleeping plugin does not count as running.
    ///
@@ -848,6 +873,81 @@ impl Channel {
    #[must_use]
    pub fn unread(self) -> bool {
       RECORDER.discord(|discord| discord.channel_unread(self.0))
+   }
+}
+
+/// A page a plugin opened, as it was drawn when [`App::page`] read it.
+pub struct Page<'app> {
+   app:  &'app App,
+   id:   u64,
+   spec: PageSpec,
+}
+
+impl Page<'_> {
+   #[must_use]
+   pub fn title(&self) -> &str {
+      &self.spec.title
+   }
+
+   fn nodes(&self) -> Vec<&PageNode> {
+      let mut found = Vec::new();
+      let mut rest = vec![&self.spec.root];
+      while let Some(node) = rest.pop() {
+         found.push(node);
+         rest.extend(node.children.iter().rev());
+      }
+      found
+   }
+
+   /// Its texts, top to bottom.
+   #[must_use]
+   pub fn texts(&self) -> Vec<&str> {
+      self
+         .nodes()
+         .into_iter()
+         .filter_map(|node| {
+            match &node.kind {
+               PageKind::Text { text, .. } => Some(text.as_str()),
+               _ => None,
+            }
+         })
+         .collect()
+   }
+
+   fn buttons_with_keys(&self) -> Vec<(u32, &str)> {
+      self
+         .nodes()
+         .into_iter()
+         .filter_map(|node| {
+            match &node.kind {
+               PageKind::Button { label, .. } => Some((node.key, label.as_str())),
+               _ => None,
+            }
+         })
+         .collect()
+   }
+
+   /// The labels of its buttons, top to bottom.
+   #[must_use]
+   pub fn buttons(&self) -> Vec<&str> {
+      self
+         .buttons_with_keys()
+         .into_iter()
+         .map(|(_, label)| label)
+         .collect()
+   }
+
+   /// Presses its button `button`, counted from 0 as [`Page::buttons`]
+   /// lists them.
+   ///
+   /// # Panics
+   ///
+   /// When it has no such button, or the plugin is still running ten
+   /// seconds later.
+   pub fn press(&self, button: usize) {
+      let (key, _) = self.buttons_with_keys()[button];
+      phoenix_runtime::wasm_page_event(self.id, PageEvent::Pressed(key));
+      self.app.settle();
    }
 }
 

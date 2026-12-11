@@ -25,3 +25,4 @@ mod spoiler_mode;
 mod taptap;
 mod text_replace;
 mod unsuppress_embeds;
+mod view_raw;

@@ -99,6 +99,8 @@ struct State {
    /// The links the plugins opened in the browser.
    opened:   Vec<String>,
    copied:   Vec<String>,
+   /// The page the plugins last opened, as last drawn.
+   page:     Option<(u64, PageSpec)>,
    /// The options the user takes in the pickers still to come.
    picks:    VecDeque<u32>,
    /// Mounted buttons by slot, with their labels.
@@ -188,6 +190,7 @@ impl Recorder {
             toasts:   Vec::new(),
             opened:   Vec::new(),
             copied:   Vec::new(),
+            page:     None,
             picks:    VecDeque::new(),
             buttons:  Vec::new(),
             discord:  Discord::default(),
@@ -247,6 +250,10 @@ impl Recorder {
 
    pub fn requests(&self) -> Vec<Api> {
       self.with(|state| state.requests.clone())
+   }
+
+   pub fn page(&self) -> Option<(u64, PageSpec)> {
+      self.with(|state| state.page.clone())
    }
 
    pub fn opened(&self) -> Vec<String> {
@@ -495,11 +502,13 @@ impl Platform for Recorder {
 
    fn update_page(&self, id: u64, page: &PageSpec) {
       record(format!("update_page {id:?} {page:?}"));
+      self.with(|state| state.page = Some((id, page.clone())));
    }
 
    fn close_page(&self, id: u64) {
       record(format!("close_page {id:?}"));
       self.free(&format!("page {id}"));
+      self.with(|state| state.page.take_if(|(open, _)| *open == id));
    }
 
    fn command_removed(&self, id: u64) {
@@ -595,6 +604,7 @@ impl Platform for Recorder {
          return Err(UiRefusal::NotOnThisPlatform);
       }
       self.keep(format!("page {id}"));
+      self.with(|state| state.page = Some((id, page.clone())));
       Ok(())
    }
 
