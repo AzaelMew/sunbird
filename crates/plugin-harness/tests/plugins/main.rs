@@ -7,9 +7,12 @@
 
 mod gif_shuffle;
 mod message_latency;
+mod no_reply_mention;
 mod quick_delete;
 mod read_all;
 mod send_timestamps;
 mod show_timeout_duration;
+mod silent_message_toggle;
+mod spoiler_mode;
 mod text_replace;
 mod unsuppress_embeds;

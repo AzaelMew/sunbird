@@ -13,6 +13,10 @@ use phoenix_runtime::{
    MountSlot,
    PluginState,
    Rendered,
+   discord::{
+      self,
+      RequestAction,
+   },
 };
 use serde::{
    Deserialize,
@@ -144,6 +148,107 @@ impl Event {
 }
 
 const SUPPRESS_EMBEDS: u64 = 1 << 2;
+const SUPPRESS_NOTIFICATIONS: u64 = 1 << 12;
+
+#[derive(Serialize, Deserialize)]
+struct Reference {
+   message_id: String,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Mentions {
+   replied_user: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Upload {
+   filename: String,
+}
+
+/// A message the account is about to send, as its client posts one.
+#[derive(Serialize)]
+pub struct Draft {
+   content:           String,
+   flags:             u64,
+   #[serde(skip_serializing_if = "Option::is_none")]
+   message_reference: Option<Reference>,
+   #[serde(skip_serializing_if = "Option::is_none")]
+   allowed_mentions:  Option<Mentions>,
+   attachments:       Vec<Upload>,
+}
+
+impl Draft {
+   #[must_use]
+   pub fn new(content: &str) -> Self {
+      Self {
+         content:           content.to_owned(),
+         flags:             0,
+         message_reference: None,
+         allowed_mentions:  None,
+         attachments:       Vec::new(),
+      }
+   }
+
+   /// As a reply to `message` that pings its author, the client's default.
+   #[must_use]
+   pub fn replying_to(mut self, message: u64) -> Self {
+      self.message_reference = Some(Reference {
+         message_id: message.to_string(),
+      });
+      self.allowed_mentions = Some(Mentions { replied_user: true });
+      self
+   }
+
+   /// With a file named `filename` attached.
+   #[must_use]
+   pub fn attachment(mut self, filename: &str) -> Self {
+      self.attachments.push(Upload {
+         filename: filename.to_owned(),
+      });
+      self
+   }
+}
+
+/// A [`Draft`] as it went out, after the plugin saw it.
+#[derive(Deserialize)]
+pub struct Posted {
+   content:          String,
+   #[serde(default)]
+   flags:            u64,
+   #[serde(default)]
+   allowed_mentions: Mentions,
+   #[serde(default)]
+   attachments:      Vec<Upload>,
+}
+
+impl Posted {
+   #[must_use]
+   pub fn content(&self) -> &str {
+      &self.content
+   }
+
+   /// Nobody gets a notification for it, as with `@silent`.
+   #[must_use]
+   pub const fn silent(&self) -> bool {
+      self.flags & SUPPRESS_NOTIFICATIONS != 0
+   }
+
+   /// It pings the author of the message it replies to.
+   #[must_use]
+   pub const fn pings_reply(&self) -> bool {
+      self.allowed_mentions.replied_user
+   }
+
+   /// The names its files go out under.
+   #[must_use]
+   pub fn attachments(&self) -> Vec<&str> {
+      self
+         .attachments
+         .iter()
+         .map(|upload| upload.filename.as_str())
+         .collect()
+   }
+}
 
 #[derive(Serialize)]
 struct Embed {
@@ -336,6 +441,27 @@ impl App {
    pub fn send(&self, text: &str) -> Option<String> {
       let open = RECORDER.discord(|discord| discord.open().map(|channel| channel.to_string()));
       phoenix_runtime::wasm_on_send(text.to_owned(), open.as_deref())
+   }
+
+   /// Sends `draft` the way the client does, the text past the plugin's send
+   /// hook and then the request past its request hook. `None` when the
+   /// plugin drops either.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin leaves a body that is no message.
+   #[must_use]
+   pub fn post(&self, mut draft: Draft) -> Option<Posted> {
+      draft.content = self.send(&draft.content)?;
+      let channel = RECORDER.discord(|discord| discord.open()).unwrap_or(1);
+      let url = format!("https://discord.com/api/v9/channels/{channel}/messages");
+      let body = serde_json::to_vec(&draft).expect("a draft is JSON");
+      let body = match discord::observe_request("POST", &url, &[], &body).now_or_pass() {
+         RequestAction::Pass => body,
+         RequestAction::Replace(body) => body,
+         RequestAction::Drop | RequestAction::Respond { .. } => return None,
+      };
+      Some(serde_json::from_slice(&body).expect("the plugin leaves a message"))
    }
 
    /// The plugin's setting `key`, as its settings page changes it.
