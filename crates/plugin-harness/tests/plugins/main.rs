@@ -12,6 +12,7 @@ mod blur_nsfw;
 mod call_timer;
 mod clear_urls;
 mod collapse_channels;
+mod dearrow;
 mod desktop_themes;
 mod disable_call_idle;
 mod emoji_spam;

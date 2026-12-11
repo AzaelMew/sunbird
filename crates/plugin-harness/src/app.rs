@@ -510,7 +510,14 @@ pub struct Received {
    #[serde(default)]
    author:      ReceivedAuthor,
    #[serde(default)]
+   embeds:      Vec<ReceivedEmbed>,
+   #[serde(default)]
    attachments: Vec<ReceivedFile>,
+}
+
+#[derive(Deserialize)]
+struct ReceivedEmbed {
+   title: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -528,6 +535,16 @@ struct ReceivedFile {
 const IS_SPOILER: u64 = 1 << 3;
 
 impl Received {
+   /// The titles of its previews, empty for one without.
+   #[must_use]
+   pub fn titles(&self) -> Vec<&str> {
+      self
+         .embeds
+         .iter()
+         .map(|embed| embed.title.as_deref().unwrap_or_default())
+         .collect()
+   }
+
    /// Its author's avatar still has its decoration.
    #[must_use]
    pub const fn decorated(&self) -> bool {
@@ -594,7 +611,9 @@ impl Posted {
 
 #[derive(Serialize)]
 struct Embed {
-   url: String,
+   url:   String,
+   #[serde(skip_serializing_if = "Option::is_none")]
+   title: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -722,7 +741,18 @@ impl Message {
    #[must_use]
    pub fn embed(mut self) -> Self {
       self.embeds.push(Embed {
-         url: "https://example.com/".to_owned(),
+         url:   "https://example.com/".to_owned(),
+         title: None,
+      });
+      self
+   }
+
+   /// With the preview of the video at `url`, under `title`.
+   #[must_use]
+   pub fn video(mut self, url: &str, title: &str) -> Self {
+      self.embeds.push(Embed {
+         url:   url.to_owned(),
+         title: Some(title.to_owned()),
       });
       self
    }
@@ -1146,10 +1176,25 @@ impl App {
       let frame = format!(r#"{{"t":{:?},"d":{}}}"#, event.name(), message.json());
       // An earlier event's payload is still there when the plugin drops this
       // one.
-      drop(self.session.taken());
+      while self.session.taken().is_some() {}
       self.session.receive(&frame).expect("the plugin settles");
       let taken = self.session.taken()?;
       Some(serde_json::from_str(&taken).expect("the plugin leaves a message"))
+   }
+
+   /// The message as the plugin changed it after Discord took it, `None` when
+   /// it changed none. Discord takes such a change ahead of its next event,
+   /// which here is someone typing.
+   #[must_use]
+   pub fn edited(&self) -> Option<Received> {
+      while self.session.taken().is_some() {}
+      self.change(Change::Typing {
+         user:    ACCOUNT + 1,
+         channel: 1,
+      });
+      let first = self.session.taken()?;
+      self.session.taken()?;
+      Some(serde_json::from_str(&first).expect("the plugin leaves a message"))
    }
 
    /// What the plugin draws at `spot` for the thing with `id`, by priority,
