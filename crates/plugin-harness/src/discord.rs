@@ -4,6 +4,16 @@
 //! `list_unread_channels` leaves out a muted channel and every channel of a
 //! muted server, pinged or not, while `list_guilds` still counts their
 //! mentions and `ack_guilds` clears them.
+//!
+//! The replies are the structs a real client's replies are checked against
+//! ([`Reply::check`]), so this Discord cannot drift from a pinned build's
+//! shapes unseen.
+
+use std::{
+   borrow::Cow,
+   collections::BTreeSet,
+   str::FromStr,
+};
 
 use serde::{
    Deserialize,
@@ -32,28 +42,29 @@ pub struct Discord {
    channels: Vec<(u64, Channel)>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct Guild<'discord> {
    id:       String,
-   name:     &'discord str,
+   #[serde(borrow)]
+   name:     Cow<'discord, str>,
    unread:   bool,
    mentions: u32,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct Unread {
    channel_id: String,
    guild_id:   Option<String>,
    mentions:   u32,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct MuteState {
    muted:   bool,
    expired: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct MuteSettings {
    state: MuteState,
 }
@@ -66,6 +77,76 @@ enum Command {
    ListUnreadChannels,
    GuildMuteSettings { guild_id: String },
    AckGuilds { guild_ids: Vec<String> },
+}
+
+/// A command whose reply this Discord plays.
+#[derive(Clone, Copy, Debug)]
+pub enum Reply {
+   ListGuilds,
+   ListUnreadChannels,
+   GuildMuteSettings,
+}
+
+impl FromStr for Reply {
+   type Err = ();
+
+   fn from_str(name: &str) -> Result<Self, ()> {
+      match name {
+         "list_guilds" => Ok(Self::ListGuilds),
+         "list_unread_channels" => Ok(Self::ListUnreadChannels),
+         "guild_mute_settings" => Ok(Self::GuildMuteSettings),
+         _ => Err(()),
+      }
+   }
+}
+
+/// What a client wraps a command's reply in.
+#[derive(Deserialize)]
+struct Answer<T> {
+   #[expect(dead_code, reason = "parsed to check its shape")]
+   ok: T,
+}
+
+impl Reply {
+   /// Checks `reply`, a real client's whole answer to this command, against
+   /// the struct this Discord answers with. Returns the fields the client
+   /// sends that the struct lacks, with `*` for a list's items.
+   ///
+   /// # Errors
+   ///
+   /// When the reply no longer parses as the struct, so a field this Discord
+   /// plays is gone, renamed or of another type.
+   pub fn check(self, reply: &str) -> Result<BTreeSet<String>, serde_json::Error> {
+      let mut extra = BTreeSet::new();
+      let mut seen = |path: serde_ignored::Path<'_>| {
+         let path = path
+            .to_string()
+            .split('.')
+            .map(|part| {
+               if part.bytes().all(|byte| byte.is_ascii_digit()) {
+                  "*"
+               } else {
+                  part
+               }
+            })
+            .collect::<Vec<&str>>()
+            .join(".");
+         extra.insert(path);
+      };
+      let json = &mut serde_json::Deserializer::from_str(reply);
+      match self {
+         Self::ListGuilds => {
+            serde_ignored::deserialize::<_, _, Answer<Vec<Guild<'_>>>>(json, &mut seen)?;
+         },
+         Self::ListUnreadChannels => {
+            serde_ignored::deserialize::<_, _, Answer<Vec<Unread>>>(json, &mut seen)?;
+         },
+         Self::GuildMuteSettings => {
+            serde_ignored::deserialize::<_, _, Answer<MuteSettings>>(json, &mut seen)?;
+         },
+      }
+      Ok(extra)
+   }
 }
 
 impl Discord {
@@ -219,7 +300,7 @@ impl Discord {
                .map(|(id, server)| {
                   Guild {
                      id:       id.to_string(),
-                     name:     &server.name,
+                     name:     Cow::Borrowed(&server.name),
                      unread:   self.server_unread(*id),
                      mentions: self.server_mentions(*id),
                   }

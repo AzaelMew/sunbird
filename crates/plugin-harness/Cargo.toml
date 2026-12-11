@@ -14,6 +14,7 @@ phoenix-runtime = { workspace = true }
 phoenix-sigs    = { workspace = true }
 rquickjs        = { workspace = true }
 serde           = { workspace = true }
+serde_ignored   = { workspace = true }
 serde_json      = { workspace = true }
 syn             = { features = [ "full" ], workspace = true }
 

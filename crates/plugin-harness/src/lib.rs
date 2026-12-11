@@ -24,6 +24,7 @@ pub use app::{
    Server,
    run,
 };
+pub use discord::Reply;
 pub use recorder::Host;
 pub use session::{
    Error,
