@@ -5,6 +5,9 @@
 //! muted server, pinged or not, while `list_guilds` still counts their
 //! mentions and `ack_guilds` clears them.
 //!
+//! What the account sees is also what the plugins' SQL finds in its cache
+//! ([`Discord::save`]).
+//!
 //! The replies are the structs a real client's replies are checked against
 //! ([`Reply::check`]), so this Discord cannot drift from a pinned build's
 //! shapes unseen.
@@ -12,12 +15,23 @@
 use std::{
    borrow::Cow,
    collections::BTreeSet,
+   path::Path,
    str::FromStr,
 };
 
+use phoenix_runtime::store::StoreError;
 use serde::{
    Deserialize,
    Serialize,
+};
+
+use crate::{
+   cache::{
+      self,
+      Row,
+      Table,
+   },
+   recorder::ACCOUNT,
 };
 
 #[derive(Default)]
@@ -31,6 +45,14 @@ struct Server {
    name:     String,
    muted:    bool,
    channels: Vec<u64>,
+   members:  Vec<(u64, Member)>,
+}
+
+#[derive(Default)]
+struct Member {
+   nick:      Option<String>,
+   /// When their timeout ends, as Discord stamps it.
+   timed_out: Option<String>,
 }
 
 /// Ids count up from here, clear of the ones tests make up.
@@ -40,6 +62,7 @@ const FIRST: u64 = 1_000_000;
 pub struct Discord {
    servers:  Vec<(u64, Server)>,
    channels: Vec<(u64, Channel)>,
+   users:    Vec<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -151,7 +174,7 @@ impl Reply {
 
 impl Discord {
    const fn next(&self) -> u64 {
-      FIRST + (self.servers.len() + self.channels.len()) as u64
+      FIRST + (self.servers.len() + self.channels.len() + self.users.len()) as u64
    }
 
    pub fn add_server(&mut self) -> u64 {
@@ -160,8 +183,110 @@ impl Discord {
          name:     format!("server {}", self.servers.len() + 1),
          muted:    false,
          channels: Vec::new(),
+         members:  Vec::new(),
       }));
       id
+   }
+
+   pub fn add_user(&mut self) -> u64 {
+      let id = self.next();
+      self.users.push(id);
+      id
+   }
+
+   /// What `user` is in `server`, joining it first.
+   fn member(&mut self, server: u64, user: u64) -> Option<&mut Member> {
+      let members = &mut self.server(server)?.members;
+      let at = members
+         .iter()
+         .position(|(known, _)| *known == user)
+         .unwrap_or_else(|| {
+            members.push((user, Member::default()));
+            members.len() - 1
+         });
+      members.get_mut(at).map(|(_, member)| member)
+   }
+
+   pub fn join(&mut self, server: u64, user: u64) {
+      self.member(server, user);
+   }
+
+   pub fn nick(&mut self, server: u64, user: u64, nick: &str) {
+      if let Some(member) = self.member(server, user) {
+         member.nick = Some(nick.to_owned());
+      }
+   }
+
+   pub fn time_out(&mut self, server: u64, user: u64, until: &str) {
+      if let Some(member) = self.member(server, user) {
+         member.timed_out = Some(until.to_owned());
+      }
+   }
+
+   fn rows(&self) -> serde_json::Result<Vec<Row>> {
+      let mut rows = vec![Row::new(Table::Meta, "me".to_owned(), &cache::Me {
+         id:           ACCOUNT.to_string(),
+         username:     "me".to_owned(),
+         bot:          false,
+         premium_type: 2,
+      })?];
+      for user in &self.users {
+         rows.push(Row::new(Table::Users, cache::key(*user), &cache::User {
+            id:            user.to_string(),
+            username:      format!("user{user}"),
+            global_name:   None,
+            discriminator: "0".to_owned(),
+            bot:           false,
+            system:        false,
+         })?);
+      }
+      for (id, server) in &self.servers {
+         rows.push(Row::new(Table::Guilds, cache::key(*id), &cache::Guild {
+            properties:   cache::Properties {},
+            member_count: u32::try_from(server.members.len()).unwrap_or(u32::MAX),
+            joined_at_ms: 0,
+         })?);
+         for (user, member) in &server.members {
+            let row = cache::Member {
+               user_id: user.to_string(),
+               nick: member.nick.clone(),
+               communication_disabled_until: member.timed_out.clone(),
+               roles: Vec::new(),
+               deaf: false,
+               mute: false,
+               pending: false,
+               flags: 0,
+            };
+            rows.push(Row::new(Table::Members, cache::key_in(*id, *user), &row)?);
+         }
+      }
+      for (id, _) in &self.channels {
+         let server = self
+            .servers
+            .iter()
+            .find(|(_, server)| server.channels.contains(id))
+            .map(|(server, _)| *server);
+         // A DM's key was not read off a real cache: server 0 is a guess.
+         let key = cache::key_in(server.unwrap_or(0), *id);
+         rows.push(Row::new(Table::Channels, key, &cache::Channel {
+            id:       id.to_string(),
+            guild_id: server.map(|server| server.to_string()),
+            nsfw:     false,
+            kind:     u8::from(server.is_none()),
+            flags:    0,
+            position: 0,
+         })?);
+      }
+      Ok(rows)
+   }
+
+   /// Writes what the account sees into the cache at `database`, for the
+   /// plugins' SQL to read.
+   pub fn save(&self, database: &Path) -> Result<(), StoreError> {
+      let rows = self
+         .rows()
+         .map_err(|err| StoreError::Backend(Box::new(err)))?;
+      cache::write(database, &rows).map_err(|err| StoreError::Backend(Box::new(err)))
    }
 
    /// A channel of `server`, or a DM without one.

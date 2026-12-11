@@ -7,6 +7,7 @@
 //! written with [`scenario!`] in `tests/plugins/<name>.rs`.
 
 mod app;
+mod cache;
 mod calls;
 mod discord;
 mod recorder;
@@ -22,6 +23,7 @@ pub use app::{
    Message,
    Method,
    Server,
+   User,
    run,
 };
 pub use discord::Reply;

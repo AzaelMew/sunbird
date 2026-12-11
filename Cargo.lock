@@ -1344,6 +1344,7 @@ dependencies = [
  "phoenix-runtime",
  "phoenix-sigs",
  "rquickjs",
+ "rusqlite",
  "serde",
  "serde_ignored",
  "serde_json",
