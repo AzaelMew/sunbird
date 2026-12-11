@@ -4,7 +4,11 @@ use std::{
    env,
    process::Command,
    thread,
-   time::Duration,
+   time::{
+      Duration,
+      SystemTime,
+      UNIX_EPOCH,
+   },
 };
 
 use phoenix_runtime::{
@@ -85,6 +89,12 @@ pub enum Api {
       emoji:   String,
       burst:   bool,
    },
+   /// The account's notification settings for a server.
+   GuildSettings {
+      server:            u64,
+      muted:             bool,
+      suppress_everyone: bool,
+   },
    /// The runtime's own read of the account's favorite GIFs.
    FavoriteGifs,
    /// A message's flags edited to hide its embeds, or to show them again.
@@ -105,6 +115,11 @@ impl Api {
       #[derive(Deserialize)]
       struct Flags {
          flags: u64,
+      }
+      #[derive(Deserialize)]
+      struct Notifications {
+         muted:             bool,
+         suppress_everyone: bool,
       }
       #[derive(Deserialize)]
       struct Sent {
@@ -164,6 +179,16 @@ impl Api {
             content: sent.content,
          });
       }
+      if let (Method::Patch, ["users", "@me", "guilds", server, "settings"]) = (method, &parts[..])
+         && let Ok(server) = server.parse()
+         && let Ok(set) = serde_json::from_slice::<Notifications>(body)
+      {
+         return Some(Self::GuildSettings {
+            server,
+            muted: set.muted,
+            suppress_everyone: set.suppress_everyone,
+         });
+      }
       if (method, &parts[..]) == (Method::Get, &["users", "@me", "settings-proto", "2"]) {
          return Some(Self::FavoriteGifs);
       }
@@ -191,6 +216,34 @@ fn unescaped(text: &str) -> Option<String> {
    String::from_utf8(bytes).ok()
 }
 
+/// `time` as Discord writes one, `2026-01-02T03:04:05.000000+00:00`.
+fn timestamp(time: SystemTime) -> String {
+   let seconds = time
+      .duration_since(UNIX_EPOCH)
+      .map_or(0, |since| since.as_secs());
+   // Days to a civil date, after Howard Hinnant's `civil_from_days`.
+   let days = seconds / 86_400 + 719_468;
+   let (era, day_of_era) = (days / 146_097, days % 146_097);
+   let year_of_era =
+      (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+   let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+   let shifted = (5 * day_of_year + 2) / 153;
+   let day = day_of_year - (153 * shifted + 2) / 5 + 1;
+   let month = if shifted < 10 {
+      shifted + 3
+   } else {
+      shifted - 9
+   };
+   let year = year_of_era + era * 400 + u64::from(month <= 2);
+   let clock = seconds % 86_400;
+   format!(
+      "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.000000+00:00",
+      clock / 3600,
+      clock % 3600 / 60,
+      clock % 60
+   )
+}
+
 /// This device's voice session.
 const SESSION: &str = "session";
 
@@ -204,6 +257,8 @@ pub enum Change {
    Voice { user: u64, channel: Option<u64> },
    /// `user` is in voice channel `channel` with their microphone muted.
    VoiceMuted { user: u64, channel: u64 },
+   /// The account joined server `server`, `ago` before now.
+   Joined { server: u64, ago: Duration },
    /// `user` starts typing in `channel`.
    Typing { user: u64, channel: u64 },
    /// The account blocks `user`.
@@ -227,6 +282,12 @@ impl Change {
          session: &'static str,
          #[serde(rename = "self_mute")]
          muted:   bool,
+      }
+      #[derive(Serialize)]
+      struct Guild {
+         id:        String,
+         joined_at: String,
+         owner_id:  String,
       }
       #[derive(Serialize)]
       struct Typing {
@@ -279,6 +340,14 @@ impl Change {
          Self::Voice { user, channel } => ("VOICE_STATE_UPDATE", voice(user, channel, false)),
          Self::VoiceMuted { user, channel } => {
             ("VOICE_STATE_UPDATE", voice(user, Some(channel), true))
+         },
+         Self::Joined { server, ago } => {
+            let guild = Guild {
+               id:        server.to_string(),
+               joined_at: timestamp(SystemTime::now() - ago),
+               owner_id:  (ACCOUNT + 1).to_string(),
+            };
+            ("GUILD_CREATE", serde_json::to_string(&guild))
          },
          Self::Typing { user, channel } => {
             let typing = Typing {

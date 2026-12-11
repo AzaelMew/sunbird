@@ -20,6 +20,7 @@ mod gif_names;
 mod gif_shuffle;
 mod message_latency;
 mod more_quick_reactions;
+mod new_guild_settings;
 mod no_ads;
 mod no_animations;
 mod no_blocked_messages;
