@@ -9,5 +9,7 @@ mod gif_shuffle;
 mod message_latency;
 mod quick_delete;
 mod read_all;
+mod send_timestamps;
 mod show_timeout_duration;
+mod text_replace;
 mod unsuppress_embeds;

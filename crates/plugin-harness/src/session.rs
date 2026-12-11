@@ -176,6 +176,11 @@ impl Session {
       Ok(session)
    }
 
+   #[must_use]
+   pub fn name(&self) -> &str {
+      &self.name
+   }
+
    /// Waits until the plugin has run as far as it can without new input.
    pub fn wait(&self) -> Result<(), Error> {
       settle(SETTLE).then_some(()).ok_or(Error::Busy)

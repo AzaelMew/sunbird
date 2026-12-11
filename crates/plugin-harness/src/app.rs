@@ -7,6 +7,7 @@ use std::{
 };
 
 use phoenix_runtime::{
+   Chosen,
    Decoration,
    MenuTarget,
    MountSlot,
@@ -329,6 +330,20 @@ impl App {
       Channel(RECORDER.discord(|discord| discord.add_channel(None)))
    }
 
+   /// What the account's message `text` goes out as once the plugin has
+   /// seen it, or `None` when the plugin drops it.
+   #[must_use]
+   pub fn send(&self, text: &str) -> Option<String> {
+      let open = RECORDER.discord(|discord| discord.open().map(|channel| channel.to_string()));
+      phoenix_runtime::wasm_on_send(text.to_owned(), open.as_deref())
+   }
+
+   /// The plugin's setting `key`, as its settings page changes it.
+   #[must_use]
+   pub const fn setting(&self, key: &'static str) -> Setting<'_> {
+      Setting { app: self, key }
+   }
+
    /// Stars a GIF, so it is one of the account's favorites.
    pub fn favorite_gif(&self, url: &str) {
       RECORDER.discord(|discord| discord.favorite(url));
@@ -479,6 +494,37 @@ impl Channel {
    #[must_use]
    pub fn unread(self) -> bool {
       RECORDER.discord(|discord| discord.channel_unread(self.0))
+   }
+}
+
+/// One of a plugin's settings.
+pub struct Setting<'app> {
+   app: &'app App,
+   key: &'static str,
+}
+
+impl Setting<'_> {
+   fn choose(&self, value: Chosen) {
+      phoenix_runtime::set_setting(self.app.session.name(), self.key, value);
+      self.app.session.wait().expect("the plugin settles");
+   }
+
+   /// Types `value` into it.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin is still running ten seconds later.
+   pub fn text(&self, value: &str) {
+      self.choose(Chosen::Text(value.to_owned()));
+   }
+
+   /// Flips its switch.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin is still running ten seconds later.
+   pub fn switch(&self, on: bool) {
+      self.choose(Chosen::Switch(on));
    }
 }
 
