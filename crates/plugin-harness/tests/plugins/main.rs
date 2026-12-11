@@ -5,8 +5,10 @@
 //! [`plugin_harness::Paths::from_env`] reads them, which
 //! `scripts/test-plugins.nu` sets up.
 
+mod always_super;
 mod anonymise_file_names;
 mod block_keywords;
+mod blur_nsfw;
 mod call_timer;
 mod clear_urls;
 mod collapse_channels;

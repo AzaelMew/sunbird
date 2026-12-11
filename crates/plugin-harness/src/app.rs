@@ -259,6 +259,8 @@ pub enum Change {
    VoiceMuted { user: u64, channel: u64 },
    /// The account joined server `server`, `ago` before now.
    Joined { server: u64, ago: Duration },
+   /// Channel `channel` appears, marked age-restricted.
+   AgeRestricted { channel: u64 },
    /// `user` starts typing in `channel`.
    Typing { user: u64, channel: u64 },
    /// The account blocks `user`.
@@ -269,58 +271,69 @@ pub enum Change {
    Forgiven { user: u64 },
 }
 
+#[derive(Serialize)]
+struct VoiceState {
+   #[serde(rename = "user_id")]
+   user:    String,
+   #[serde(rename = "channel_id")]
+   channel: Option<String>,
+   #[serde(rename = "session_id")]
+   session: &'static str,
+   #[serde(rename = "self_mute")]
+   muted:   bool,
+}
+
+#[derive(Serialize)]
+struct JoinedGuild {
+   id:        String,
+   joined_at: String,
+   owner_id:  String,
+}
+
+#[derive(Serialize)]
+struct NewChannel {
+   id:   String,
+   nsfw: bool,
+}
+
+#[derive(Serialize)]
+struct TypingStart {
+   #[serde(rename = "user_id")]
+   user:    String,
+   #[serde(rename = "channel_id")]
+   channel: String,
+}
+
+#[derive(Serialize)]
+struct Ready {
+   user:       ReadyUser,
+   session_id: &'static str,
+}
+
+#[derive(Serialize)]
+struct ReadyUser {
+   id: String,
+}
+
+#[derive(Serialize)]
+struct RelationshipChange {
+   id:           String,
+   r#type:       u8,
+   user_ignored: bool,
+}
+
 impl Change {
    /// The gateway frame that carries it.
    fn frame(self) -> String {
-      #[derive(Serialize)]
-      struct Voice {
-         #[serde(rename = "user_id")]
-         user:    String,
-         #[serde(rename = "channel_id")]
-         channel: Option<String>,
-         #[serde(rename = "session_id")]
-         session: &'static str,
-         #[serde(rename = "self_mute")]
-         muted:   bool,
-      }
-      #[derive(Serialize)]
-      struct Guild {
-         id:        String,
-         joined_at: String,
-         owner_id:  String,
-      }
-      #[derive(Serialize)]
-      struct Typing {
-         #[serde(rename = "user_id")]
-         user:    String,
-         #[serde(rename = "channel_id")]
-         channel: String,
-      }
-      #[derive(Serialize)]
-      struct Ready {
-         user:       Me,
-         session_id: &'static str,
-      }
-      #[derive(Serialize)]
-      struct Me {
-         id: String,
-      }
-      #[derive(Serialize)]
-      struct Relationship {
-         id:           String,
-         r#type:       u8,
-         user_ignored: bool,
-      }
-
       let relationship = |user: u64, kind, user_ignored| {
-         serde_json::to_string(&Relationship {
+         serde_json::to_string(&RelationshipChange {
             id: user.to_string(),
             r#type: kind,
             user_ignored,
          })
       };
       let voice = |user: u64, channel: Option<u64>, muted| {
-         serde_json::to_string(&Voice {
+         serde_json::to_string(&VoiceState {
             user: user.to_string(),
             channel: channel.map(|channel| channel.to_string()),
             session: SESSION,
@@ -330,7 +343,7 @@ impl Change {
       let (event, data) = match self {
          Self::SignedIn => {
             let ready = Ready {
-               user:       Me {
+               user:       ReadyUser {
                   id: ACCOUNT.to_string(),
                },
                session_id: SESSION,
@@ -342,15 +355,22 @@ impl Change {
             ("VOICE_STATE_UPDATE", voice(user, Some(channel), true))
          },
          Self::Joined { server, ago } => {
-            let guild = Guild {
+            let guild = JoinedGuild {
                id:        server.to_string(),
                joined_at: timestamp(SystemTime::now() - ago),
                owner_id:  (ACCOUNT + 1).to_string(),
             };
             ("GUILD_CREATE", serde_json::to_string(&guild))
          },
+         Self::AgeRestricted { channel } => {
+            let channel = NewChannel {
+               id:   channel.to_string(),
+               nsfw: true,
+            };
+            ("CHANNEL_CREATE", serde_json::to_string(&channel))
+         },
          Self::Typing { user, channel } => {
-            let typing = Typing {
+            let typing = TypingStart {
                user:    user.to_string(),
                channel: channel.to_string(),
             };
@@ -466,10 +486,32 @@ impl Draft {
 /// A message as Discord took it from the gateway, after the plugin saw it.
 #[derive(Deserialize)]
 pub struct Received {
-   content: String,
+   content:     String,
+   #[serde(default)]
+   attachments: Vec<ReceivedFile>,
 }
 
+#[derive(Deserialize)]
+struct ReceivedFile {
+   filename: String,
+   #[serde(default)]
+   flags:    u64,
+}
+
+const IS_SPOILER: u64 = 1 << 3;
+
 impl Received {
+   /// The names of its files that are hidden behind a spoiler.
+   #[must_use]
+   pub fn spoilered(&self) -> Vec<&str> {
+      self
+         .attachments
+         .iter()
+         .filter(|file| file.flags & IS_SPOILER != 0)
+         .map(|file| file.filename.as_str())
+         .collect()
+   }
+
    #[must_use]
    pub fn content(&self) -> &str {
       &self.content
@@ -524,9 +566,10 @@ struct Embed {
 
 #[derive(Serialize)]
 struct File {
-   id:       String,
-   filename: String,
-   url:      String,
+   id:           String,
+   filename:     String,
+   url:          String,
+   content_type: &'static str,
 }
 
 #[derive(Serialize)]
@@ -606,10 +649,18 @@ impl Message {
          "https://cdn.discordapp.com/attachments/{}/{id}/{filename}",
          self.id
       );
+      let content_type = match filename.rsplit('.').next() {
+         Some("png") => "image/png",
+         Some("jpg" | "jpeg") => "image/jpeg",
+         Some("gif") => "image/gif",
+         Some("mp4") => "video/mp4",
+         _ => "application/octet-stream",
+      };
       self.files.push(File {
          id: id.to_string(),
          filename: filename.to_owned(),
          url,
+         content_type,
       });
       self
    }
