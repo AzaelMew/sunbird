@@ -5,17 +5,20 @@
 //! [`plugin_harness::Paths::from_env`] reads them, which
 //! `scripts/test-plugins.nu` sets up.
 
+mod anonymise_file_names;
 mod block_keywords;
 mod clear_urls;
 mod fix_embeds;
 mod gif_shuffle;
 mod message_latency;
 mod no_reply_mention;
+mod no_telemetry;
 mod quick_delete;
 mod read_all;
 mod send_timestamps;
 mod show_timeout_duration;
 mod silent_message_toggle;
+mod silent_typing;
 mod spoiler_mode;
 mod text_replace;
 mod unsuppress_embeds;

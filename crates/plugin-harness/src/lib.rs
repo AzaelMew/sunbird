@@ -26,6 +26,7 @@ pub use app::{
    Method,
    Posted,
    Received,
+   Routine,
    Server,
    User,
    run,

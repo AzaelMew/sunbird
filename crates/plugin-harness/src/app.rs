@@ -165,6 +165,17 @@ struct Upload {
    filename: String,
 }
 
+/// Something the client tells Discord by itself, with no message sent.
+#[derive(Clone, Copy, Debug)]
+pub enum Routine {
+   /// The account is typing in the open channel.
+   Typing,
+   /// Batched usage events.
+   Analytics,
+   /// Performance and error counters.
+   Metrics,
+}
+
 /// A message the account is about to send, as its client posts one.
 #[derive(Serialize)]
 pub struct Draft {
@@ -466,15 +477,73 @@ impl App {
    #[must_use]
    pub fn post(&self, mut draft: Draft) -> Option<Posted> {
       draft.content = self.send(&draft.content)?;
-      let channel = RECORDER.discord(|discord| discord.open()).unwrap_or(1);
-      let url = format!("https://discord.com/api/v9/channels/{channel}/messages");
       let body = serde_json::to_vec(&draft).expect("a draft is JSON");
-      let body = match discord::observe_request("POST", &url, &[], &body).now_or_pass() {
-         RequestAction::Pass => body,
-         RequestAction::Replace(body) => body,
-         RequestAction::Drop | RequestAction::Respond { .. } => return None,
-      };
+      let body = self.outgoing("messages", body)?;
       Some(serde_json::from_slice(&body).expect("the plugin leaves a message"))
+   }
+
+   /// The body of the client's own `POST` to `endpoint` of the open channel
+   /// as the plugin left it, or `None` when the plugin kept it from Discord.
+   fn outgoing(&self, endpoint: &str, body: Vec<u8>) -> Option<Vec<u8>> {
+      let channel = RECORDER.discord(|discord| discord.open()).unwrap_or(1);
+      let url = format!("https://discord.com/api/v9/channels/{channel}/{endpoint}");
+      self.observed(&url, body)
+   }
+
+   fn observed(&self, url: &str, body: Vec<u8>) -> Option<Vec<u8>> {
+      let action = discord::observe_request("POST", url, &[], &body).now_or_pass();
+      self.session.wait().expect("the plugin settles");
+      match action {
+         RequestAction::Pass => Some(body),
+         RequestAction::Replace(body) => Some(body),
+         RequestAction::Drop | RequestAction::Respond { .. } => None,
+      }
+   }
+
+   /// Whether `report`, which the client sends by itself, reaches Discord.
+   #[must_use]
+   pub fn reports(&self, report: Routine) -> bool {
+      let sent = match report {
+         Routine::Typing => self.outgoing("typing", Vec::new()),
+         Routine::Analytics => self.observed("https://discord.com/api/v9/science", b"{}".to_vec()),
+         Routine::Metrics => self.observed("https://discord.com/api/v9/metrics/v2", b"{}".to_vec()),
+      };
+      sent.is_some()
+   }
+
+   /// Uploads `files` the way the client does before it posts their
+   /// message, and returns the names they go up under.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin keeps the upload from Discord or leaves no file list.
+   #[must_use]
+   pub fn upload(&self, files: &[&str]) -> Vec<String> {
+      #[derive(Serialize, Deserialize)]
+      struct Uploads {
+         files: Vec<Upload>,
+      }
+
+      let uploads = Uploads {
+         files: files
+            .iter()
+            .map(|filename| {
+               Upload {
+                  filename: (*filename).to_owned(),
+               }
+            })
+            .collect(),
+      };
+      let body = serde_json::to_vec(&uploads).expect("an upload is JSON");
+      let body = self
+         .outgoing("attachments", body)
+         .expect("the upload is sent");
+      serde_json::from_slice::<Uploads>(&body)
+         .expect("the plugin leaves a file list")
+         .files
+         .into_iter()
+         .map(|upload| upload.filename)
+         .collect()
    }
 
    /// The plugin's setting `key`, as its settings page changes it.
@@ -669,6 +738,15 @@ impl Setting<'_> {
    ///
    /// When the plugin is still running ten seconds later.
    pub fn text(&self, value: &str) {
+      self.choose(Chosen::Text(value.to_owned()));
+   }
+
+   /// Picks the choice whose value is `value` from its list.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin is still running ten seconds later.
+   pub fn pick(&self, value: &str) {
       self.choose(Chosen::Text(value.to_owned()));
    }
 
