@@ -202,6 +202,8 @@ pub enum Change {
    SignedIn,
    /// `user` joins voice channel `channel`, or leaves voice with `None`.
    Voice { user: u64, channel: Option<u64> },
+   /// `user` is in voice channel `channel` with their microphone muted.
+   VoiceMuted { user: u64, channel: u64 },
    /// The account blocks `user`.
    Blocked { user: u64 },
    /// The account ignores `user`.
@@ -221,6 +223,8 @@ impl Change {
          channel: Option<String>,
          #[serde(rename = "session_id")]
          session: &'static str,
+         #[serde(rename = "self_mute")]
+         muted:   bool,
       }
       #[derive(Serialize)]
       struct Ready {
@@ -245,6 +249,14 @@ impl Change {
             user_ignored,
          })
       };
+      let voice = |user: u64, channel: Option<u64>, muted| {
+         serde_json::to_string(&Voice {
+            user: user.to_string(),
+            channel: channel.map(|channel| channel.to_string()),
+            session: SESSION,
+            muted,
+         })
+      };
       let (event, data) = match self {
          Self::SignedIn => {
             let ready = Ready {
@@ -255,13 +267,9 @@ impl Change {
             };
             ("READY", serde_json::to_string(&ready))
          },
-         Self::Voice { user, channel } => {
-            let voice = Voice {
-               user:    user.to_string(),
-               channel: channel.map(|channel| channel.to_string()),
-               session: SESSION,
-            };
-            ("VOICE_STATE_UPDATE", serde_json::to_string(&voice))
+         Self::Voice { user, channel } => ("VOICE_STATE_UPDATE", voice(user, channel, false)),
+         Self::VoiceMuted { user, channel } => {
+            ("VOICE_STATE_UPDATE", voice(user, Some(channel), true))
          },
          Self::Blocked { user } => ("RELATIONSHIP_ADD", relationship(user, 2, false)),
          Self::Ignored { user } => ("RELATIONSHIP_ADD", relationship(user, 0, true)),

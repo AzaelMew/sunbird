@@ -42,3 +42,4 @@ mod text_replace;
 mod translate;
 mod unsuppress_embeds;
 mod view_raw;
+mod voice_indicator;
