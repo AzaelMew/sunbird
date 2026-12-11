@@ -36,7 +36,10 @@ pub use app::{
    UserAction,
    run,
 };
-pub use discord::Reply;
+pub use discord::{
+   Device,
+   Reply,
+};
 pub use probe::{
    Report,
    canary,

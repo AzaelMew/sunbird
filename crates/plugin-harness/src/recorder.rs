@@ -405,6 +405,7 @@ impl Platform for Recorder {
       let read = match request {
          Api::FavoriteGifs => Some(self.with(|state| state.discord.favorites_reply())),
          Api::ServerCounts => Some(self.with(|state| state.discord.counted_reply())),
+         Api::Sessions => Some(self.with(|state| state.discord.sessions_reply())),
          _ => None,
       };
       if let Some(body) = read {

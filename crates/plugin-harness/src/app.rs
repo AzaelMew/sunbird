@@ -41,6 +41,7 @@ use serde::{
 
 use crate::{
    discord::{
+      Device,
       Discord,
       username,
    },
@@ -116,6 +117,8 @@ pub enum Api {
       server:  Option<u64>,
       channel: u64,
    },
+   /// A read of the devices the account is signed in on.
+   Sessions,
    /// A read of `user`'s profile.
    Profile {
       user: u64,
@@ -208,6 +211,9 @@ impl Api {
       }
       if method == Method::Get && path.starts_with("/users/@me/guilds?with_counts=true") {
          return Some(Self::ServerCounts);
+      }
+      if (method, &parts[..]) == (Method::Get, &["auth", "sessions"]) {
+         return Some(Self::Sessions);
       }
       if (method, &parts[..]) == (Method::Get, &["users", "@me", "settings-proto", "2"]) {
          return Some(Self::FavoriteGifs);
@@ -1010,6 +1016,11 @@ impl App {
    #[must_use]
    pub fn user(&self) -> User {
       User(RECORDER.discord(Discord::add_user))
+   }
+
+   /// Signs the account in on `device` too.
+   pub fn sign_in(&self, device: Device) {
+      RECORDER.discord(|discord| discord.sign_in(device));
    }
 
    /// Sets Discord's language, like `de` or `en-GB`.

@@ -16,6 +16,7 @@ use std::{
    borrow::Cow,
    collections::BTreeSet,
    fmt,
+   iter,
    path::Path,
    str::FromStr,
 };
@@ -62,6 +63,18 @@ struct Member {
    timed_out: Option<String>,
 }
 
+/// A device the account is signed in on, as Discord's device list has it.
+/// Discord leaves out what it does not know, here the empty ones.
+#[derive(Clone, Copy, Serialize)]
+pub struct Device {
+   #[serde(skip_serializing_if = "str::is_empty")]
+   pub os:     &'static str,
+   #[serde(rename = "platform", skip_serializing_if = "str::is_empty")]
+   pub client: &'static str,
+   #[serde(rename = "location", skip_serializing_if = "str::is_empty")]
+   pub place:  &'static str,
+}
+
 /// The username `user` gets.
 pub fn username(user: u64) -> String {
    format!("user{user}")
@@ -79,6 +92,8 @@ pub struct Discord {
    shown_as:  Vec<(u64, String)>,
    /// The channel on screen.
    open:      Option<u64>,
+   /// The other devices the account is signed in on.
+   devices:   Vec<Device>,
    /// The URLs of the account's favorite GIFs, in the picker's order.
    favorites: Vec<String>,
    /// The friends who are online.
@@ -413,6 +428,42 @@ impl Discord {
 
    pub fn favorite(&mut self, url: &str) {
       self.favorites.push(url.to_owned());
+   }
+
+   pub fn sign_in(&mut self, device: Device) {
+      self.devices.push(device);
+   }
+
+   /// What `GET /auth/sessions` answers: this device, then the others.
+   pub fn sessions_reply(&self) -> Vec<u8> {
+      #[derive(Serialize)]
+      struct Sessions<'discord> {
+         user_sessions: Vec<Session<'discord>>,
+      }
+      #[derive(Serialize)]
+      struct Session<'discord> {
+         id_hash:     String,
+         client_info: &'discord Device,
+      }
+
+      let here = Device {
+         os:     "Linux",
+         client: "Discord Client",
+         place:  "",
+      };
+      let devices = iter::once(&here).chain(&self.devices);
+      let sessions = Sessions {
+         user_sessions: devices
+            .enumerate()
+            .map(|(at, device)| {
+               Session {
+                  id_hash:     format!("session{at}"),
+                  client_info: device,
+               }
+            })
+            .collect(),
+      };
+      serde_json::to_vec(&sessions).unwrap_or_default()
    }
 
    /// What `GET /users/@me/settings-proto/2` answers: the account's
