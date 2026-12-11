@@ -36,6 +36,7 @@ use phoenix_runtime::{
 use serde::{
    Deserialize,
    Serialize,
+   de::DeserializeOwned,
 };
 
 use crate::{
@@ -426,6 +427,20 @@ struct Mentions {
 #[derive(Serialize, Deserialize)]
 struct Upload {
    filename: String,
+}
+
+/// Something the client reads from Discord's API by itself.
+#[derive(Clone, Copy, Debug)]
+pub enum Read {
+   /// The quests offered to the account.
+   Quests,
+}
+
+/// A banner a plugin showed.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Banner {
+   pub title: String,
+   pub body:  String,
 }
 
 /// Something the client tells Discord by itself, with no message sent.
@@ -824,6 +839,37 @@ impl App {
          RequestAction::Replace(body) => Some(body),
          RequestAction::Drop | RequestAction::Respond { .. } => None,
       }
+   }
+
+   /// Has Discord answer the client's own `read` with `answer`, and returns
+   /// the answer the client then gets, as the plugin left it.
+   ///
+   /// # Panics
+   ///
+   /// When `answer` is not JSON or the plugin leaves something that is not
+   /// an `R`.
+   #[must_use]
+   pub fn reads<R: DeserializeOwned>(&self, read: Read, answer: &impl Serialize) -> R {
+      let url = match read {
+         Read::Quests => "https://discord.com/api/v9/quests/@me",
+      };
+      let sent = serde_json::to_vec(answer).expect("the answer is JSON");
+      let got = match discord::watch_response("GET", url) {
+         Some(watched) => discord::run_response_hooks(watched, 200, sent).1,
+         None => sent,
+      };
+      self.settle();
+      serde_json::from_slice(&got).expect("the plugin leaves an answer of the same shape")
+   }
+
+   /// The banners the plugin showed, oldest first.
+   #[must_use]
+   pub fn banners(&self) -> Vec<Banner> {
+      RECORDER
+         .banners()
+         .into_iter()
+         .map(|(title, body)| Banner { title, body })
+         .collect()
    }
 
    /// Whether `report`, which the client sends by itself, reaches Discord.

@@ -23,6 +23,7 @@ use std::{
 
 use phoenix_hook::image::Image;
 use phoenix_runtime::{
+   BannerPicture,
    ButtonSpec,
    ChoiceSpec,
    CommandRefusal,
@@ -99,6 +100,8 @@ struct State {
    /// The links the plugins opened in the browser.
    opened:   Vec<String>,
    copied:   Vec<String>,
+   /// The banners the plugins showed, as title and body.
+   banners:  Vec<(String, String)>,
    /// The themes and fonts the plugins have on.
    looks:    Vec<(u64, Look)>,
    /// The tweaks the plugins hold.
@@ -203,6 +206,7 @@ impl Recorder {
             toasts:   Vec::new(),
             opened:   Vec::new(),
             copied:   Vec::new(),
+            banners:  Vec::new(),
             looks:    Vec::new(),
             tweaks:   Vec::new(),
             hidden:   Vec::new(),
@@ -292,6 +296,10 @@ impl Recorder {
 
    pub fn looks(&self) -> Vec<Look> {
       self.with(|state| state.looks.iter().map(|(_, look)| look.clone()).collect())
+   }
+
+   pub fn banners(&self) -> Vec<(String, String)> {
+      self.with(|state| state.banners.clone())
    }
 
    pub fn opened(&self) -> Vec<String> {
@@ -492,6 +500,19 @@ impl Platform for Recorder {
 
    fn notify(&self, _notice: Notice<'_>) {
       record("notify".to_owned());
+   }
+
+   fn banner(
+      &self,
+      plugin: &str,
+      title: &str,
+      body: Option<&str>,
+      _sticky: bool,
+      _picture: Option<BannerPicture<'_>>,
+   ) {
+      record(format!("banner {plugin:?} {title:?} {body:?}"));
+      let banner = (title.to_owned(), body.unwrap_or_default().to_owned());
+      self.with(|state| state.banners.push(banner));
    }
 
    fn action_added(&self, action: &WasmAction) -> Result<(), UiRefusal> {
