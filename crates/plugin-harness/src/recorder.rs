@@ -65,20 +65,29 @@ use rquickjs::{
    Object,
 };
 
-use crate::calls;
+use crate::{
+   app::Method,
+   calls,
+};
 
 /// The signed-in user every run sees.
-const ACCOUNT: u64 = 1;
+pub const ACCOUNT: u64 = 1;
 
 struct State {
-   trace: Vec<String>,
+   trace:    Vec<String>,
    /// How many holds were handed out.
-   holds: u64,
+   holds:    u64,
    /// What the plugins registered and have not taken back.
-   kept:  BTreeSet<String>,
-   host:  Host,
+   kept:     BTreeSet<String>,
+   host:     Host,
    /// The optional calls `host`'s client has.
-   calls: BTreeSet<String>,
+   calls:    BTreeSet<String>,
+   /// Message menu rows by label.
+   actions:  Vec<(String, u64)>,
+   /// The status each scripted Discord request gets.
+   replies:  Vec<(Method, String, u16)>,
+   requests: Vec<(Method, String)>,
+   toasts:   Vec<String>,
 }
 
 impl State {
@@ -108,6 +117,7 @@ impl Host {
    ];
 
    /// The OS and CPU as `std::env::consts` names them.
+   #[must_use]
    pub const fn names(self) -> (&'static str, &'static str) {
       match self {
          Self::Android => ("android", "aarch64"),
@@ -150,11 +160,15 @@ impl Recorder {
          self.0.lock().unwrap_or_else(PoisonError::into_inner);
       run(state.get_or_insert_with(|| {
          State {
-            trace: Vec::new(),
-            holds: 0,
-            kept:  BTreeSet::new(),
-            host:  Host::Linux,
-            calls: BTreeSet::new(),
+            trace:    Vec::new(),
+            holds:    0,
+            kept:     BTreeSet::new(),
+            host:     Host::Linux,
+            calls:    BTreeSet::new(),
+            actions:  Vec::new(),
+            replies:  Vec::new(),
+            requests: Vec::new(),
+            toasts:   Vec::new(),
          }
       }))
    }
@@ -167,6 +181,29 @@ impl Recorder {
          state.calls = calls;
       });
       Ok(())
+   }
+
+   pub fn reply(&self, method: Method, path: &str, status: u16) {
+      self.with(|state| state.replies.push((method, path.to_owned(), status)));
+   }
+
+   pub fn action(&self, label: &str) -> Option<u64> {
+      self.with(|state| {
+         state
+            .actions
+            .iter()
+            .rev()
+            .find(|(known, _)| known == label)
+            .map(|(_, id)| *id)
+      })
+   }
+
+   pub fn requests(&self) -> Vec<(Method, String)> {
+      self.with(|state| state.requests.clone())
+   }
+
+   pub fn toasts(&self) -> Vec<String> {
+      self.with(|state| state.toasts.clone())
    }
 
    fn keep(&self, what: String) {
@@ -232,7 +269,21 @@ impl Platform for Recorder {
          "discord {method} {path} {}",
          String::from_utf8_lossy(&body)
       ));
-      Err(DiscordError::NoSession)
+      let method = Method::named(method).ok_or(DiscordError::Unsupported)?;
+      let status = self.with(|state| {
+         state.requests.push((method, path.to_owned()));
+         state
+            .replies
+            .iter()
+            .rev()
+            .find(|(known, at, _)| *known == method && at == path)
+            .map(|(.., status)| *status)
+      });
+      Ok(Response {
+         status:  i32::from(status.ok_or(DiscordError::NoSession)?),
+         headers: Vec::new(),
+         body:    Vec::new(),
+      })
    }
 
    fn authorize(&self, _request: &Authorization) -> Result<String, DiscordError> {
@@ -270,6 +321,7 @@ impl Platform for Recorder {
 
    fn toast(&self, message: &str) {
       record(format!("toast {message:?}"));
+      self.with(|state| state.toasts.push(message.to_owned()));
    }
 
    fn notify(&self, _notice: Notice<'_>) {
@@ -285,6 +337,7 @@ impl Platform for Recorder {
          return Err(UiRefusal::NotOnThisPlatform);
       }
       self.keep(format!("action {}", action.id));
+      self.with(|state| state.actions.push((action.row.label.clone(), action.id)));
       Ok(())
    }
 

@@ -18,6 +18,8 @@ let
       ../Cargo.lock
       ../crates
       ../wit
+      # crates/plugin-harness/tests/plugins.rs builds each plugin's tests.
+      (lib.fileset.fileFilter (file: file.name == "tests.rs") ../plugins)
     ];
   };
 
