@@ -31,6 +31,7 @@ pub use discord::Reply;
 pub use probe::{
    Report,
    probe,
+   read_state,
 };
 pub use recorder::Host;
 pub use session::{

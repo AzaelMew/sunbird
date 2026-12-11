@@ -2,8 +2,10 @@
 //! landed, that its plugins started, and that the client's answers still fit
 //! what the harness's Discord plays.
 //!
-//! It only reads. Nothing it is sent is printed or kept, beyond the names of
-//! hooks, plugins and JSON fields.
+//! [`probe`] only reads. [`read_state`] posts one message in a test server
+//! and marks that server read, to see Discord's own rules at work. Nothing a
+//! client sends is printed or kept, beyond the names of hooks, plugins and
+//! JSON fields.
 
 use std::{
    io::{
@@ -12,6 +14,7 @@ use std::{
       Write as _,
    },
    net::TcpStream,
+   thread,
    time::Duration,
 };
 
@@ -20,6 +23,7 @@ use serde::Deserialize;
 use crate::discord::{
    self,
    Reply,
+   Seen,
 };
 
 #[derive(Debug, flub::Error)]
@@ -30,6 +34,10 @@ pub enum Error {
    Status { path: String, status: String },
    #[error("{path}: the debug shell's answer is not the JSON expected")]
    Shape { path: String },
+   #[error("the test server is not set up: {missing}")]
+   Fixture { missing: String },
+   #[error("{step} did not finish in {} seconds", SCRIPT.as_secs())]
+   Slow { step: &'static str },
 }
 
 /// What a probe found.
@@ -166,6 +174,142 @@ pub fn probe(shell: &str, token: &str) -> Result<Report, Error> {
                .failures
                .push(format!("{name} no longer fits: {drift}"));
          },
+      }
+   }
+   Ok(report)
+}
+
+/// The server, channel and webhook [`read_state`] needs on the account.
+const SERVER: &str = "sunbird gif test";
+const CHANNEL: &str = "probe-muted";
+const WEBHOOK: &str = "sunbird-probe";
+
+const SCRIPT: Duration = Duration::from_secs(20);
+/// How long the client gets to take in a message or an ack.
+const SETTLE: Duration = Duration::from_secs(4);
+
+#[derive(Deserialize)]
+struct Fixture {
+   server:  String,
+   channel: String,
+}
+
+/// Runs `body`, the body of an async function, in the client's console and
+/// returns what it returns. The console logs what it is sent and what it
+/// answers, so `body` and its result must hold no secret.
+fn script(shell: &str, token: &str, step: &'static str, body: &str) -> Result<String, Error> {
+   let run = format!(
+      "globalThis.__probed = undefined; (async () => {{{body}}})().then(done => {{ \
+       globalThis.__probed = String(done); }}, failed => {{ globalThis.__probed = 'ERR ' + \
+       failed; }}); 'started'"
+   );
+   ask(shell, token, "POST", "/eval", &run)?;
+   let poll = Duration::from_millis(500);
+   let mut waited = Duration::ZERO;
+   while waited < SCRIPT {
+      thread::sleep(poll);
+      waited += poll;
+      let done = ask(shell, token, "POST", "/eval", "globalThis.__probed")?;
+      if done != "undefined" {
+         return Ok(done);
+      }
+   }
+   Err(Error::Slow { step })
+}
+
+/// Checks Discord's read state rules on the client at `shell` against the
+/// harness's.
+///
+/// A ping in a muted channel stays out of `list_unread_channels`, counts on
+/// the server's badge, and goes when the server is acked. The account needs
+/// a server named `sunbird gif test` with a channel `probe-muted` that it has
+/// muted and that holds a webhook `sunbird-probe`, which posts the ping. The
+/// webhook's token stays inside the client.
+///
+/// # Errors
+///
+/// When the debug shell cannot be asked or the test server is not set up.
+pub fn read_state(shell: &str, token: &str) -> Result<Report, Error> {
+   let found = script(
+      shell,
+      token,
+      "finding the test server",
+      &format!(
+         r#"const guilds = await phoenix.discord.command("list_guilds");
+            const guild = guilds.find(guild => guild.name === "{SERVER}");
+            if (!guild) return "no server {SERVER}";
+            const channels = await phoenix.discord.command("list_channels", {{guild_id: guild.id}});
+            const channel = channels.find(channel => channel.name === "{CHANNEL}");
+            if (!channel) return "no channel {CHANNEL}";
+            const hooks = await phoenix.discord.get(`/channels/${{channel.id}}/webhooks`);
+            const hook = hooks.ok && hooks.json().find(hook => hook.name === "{WEBHOOK}");
+            if (!hook) return "no webhook {WEBHOOK}";
+            const me = (await phoenix.discord.get("/users/@me")).json().id;
+            globalThis.__probe = {{me, hook: hook.id, token: hook.token}};
+            return JSON.stringify({{server: guild.id, channel: channel.id}});"#
+      ),
+   )?;
+   let fixture =
+      serde_json::from_str::<Fixture>(&found).map_err(|_| Error::Fixture { missing: found })?;
+
+   let command = |request: &str| ask(shell, token, "POST", "/commands", request);
+   let seen = || {
+      thread::sleep(SETTLE);
+      let guilds = command(r#"{"type":"list_guilds"}"#)?;
+      let unread = command(r#"{"type":"list_unread_channels"}"#)?;
+      Seen::of(&guilds, &unread, &fixture.server, &fixture.channel).ok_or_else(|| {
+         Error::Shape {
+            path: "/commands".to_owned(),
+         }
+      })
+   };
+   let ack = || {
+      command(&format!(
+         r#"{{"type":"ack_guilds","guild_ids":["{}"]}}"#,
+         fixture.server
+      ))
+   };
+
+   // A run that died half way leaves its ping behind.
+   ack()?;
+   let before = seen()?;
+   let posted = script(
+      shell,
+      token,
+      "posting the ping",
+      r#"const probe = globalThis.__probe;
+         const posted = await phoenix.fetch(
+            `https://discord.com/api/v10/webhooks/${probe.hook}/${probe.token}`,
+            {method: "POST", headers: {"content-type": "application/json"},
+             body: JSON.stringify({content: `<@${probe.me}> probe`,
+                                   allowed_mentions: {users: [probe.me]}})});
+         return posted.status;"#,
+   )?;
+   let pinged = seen()?;
+   ack()?;
+   let acked = seen()?;
+
+   let mut report = Report::default();
+   if posted != "204" {
+      report
+         .failures
+         .push(format!("the webhook did not post the ping: {posted}"));
+      return Ok(report);
+   }
+   let Some(played) = discord::muted_ping() else {
+      report
+         .failures
+         .push("the harness's Discord could not play a muted ping".to_owned());
+      return Ok(report);
+   };
+   let steps = ["before the ping", "after the ping", "after the ack"];
+   for ((step, real), fake) in steps.into_iter().zip([before, pinged, acked]).zip(played) {
+      if real == fake {
+         report.notes.push(format!("{step}: {real}"));
+      } else {
+         report.failures.push(format!(
+            "{step}: Discord shows {real}, the harness plays {fake}"
+         ));
       }
    }
    Ok(report)

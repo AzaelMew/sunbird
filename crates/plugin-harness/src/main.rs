@@ -22,7 +22,9 @@
 //! `plugin-harness probe <host:port>` asks a running client's debug shell,
 //! with its token in `SUNBIRD_DEBUG_TOKEN`: every hook landed, every plugin
 //! that is on started, and the client's answers fit those contracts. It only
-//! reads, and exits 1 when one of them does not hold.
+//! reads, and exits 1 when one of them does not hold. With `read-state` after
+//! the address it instead pings the account in a muted channel of its test
+//! server and checks that the client shows what the harness's Discord plays.
 
 use std::{
    collections::BTreeMap,
@@ -67,14 +69,15 @@ use plugin_harness::{
 
 const USAGE: &str = "usage: plugin-harness <libstand_in.so> <events> <plugins dir> <host> \
                      [plugin]\n       plugin-harness contract <command>\n       plugin-harness probe \
-                     <host:port>";
+                     <host:port> [read-state]";
 
 fn main() -> misstep::Result<ExitCode> {
    misstep::install_panic_hook();
    let args = env::args().skip(1).collect::<Vec<String>>();
    match args.as_slice() {
       [contract, command] if contract == "contract" => check(command),
-      [probe, shell] if probe == "probe" => live(shell),
+      [probe, shell] if probe == "probe" => live(shell, false),
+      [probe, shell, rules] if probe == "probe" && rules == "read-state" => live(shell, true),
       [_, _, plugins, host] => every(&args, Path::new(plugins), host),
       [stand_in, events, plugins, host, name] => {
          let host = host.parse::<Host>().ok().context(USAGE)?;
@@ -109,10 +112,15 @@ fn check(command: &str) -> misstep::Result<ExitCode> {
    }
 }
 
-/// Probes the client whose debug shell is at `shell`.
-fn live(shell: &str) -> misstep::Result<ExitCode> {
+/// Probes the client whose debug shell is at `shell`, for Discord's read
+/// state rules when `rules` is set.
+fn live(shell: &str, rules: bool) -> misstep::Result<ExitCode> {
    let token = env::var("SUNBIRD_DEBUG_TOKEN").context("SUNBIRD_DEBUG_TOKEN is not set")?;
-   let report = plugin_harness::probe(shell, token.trim())?;
+   let report = if rules {
+      plugin_harness::read_state(shell, token.trim())?
+   } else {
+      plugin_harness::probe(shell, token.trim())?
+   };
    for note in &report.notes {
       println!("note  {note}");
    }
