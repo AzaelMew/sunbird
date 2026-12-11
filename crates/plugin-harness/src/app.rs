@@ -4,6 +4,7 @@ use std::{
    env,
    process::Command,
    thread,
+   time::Duration,
 };
 
 use phoenix_runtime::{
@@ -35,6 +36,12 @@ use crate::{
       Session,
    },
 };
+
+/// How long a picker with an answer waiting may take to show.
+const PICKER: Duration = Duration::from_secs(2);
+const POLL: Duration = Duration::from_millis(10);
+/// How long a picker's answer takes to get back to the plugin.
+const ANSWER: Duration = Duration::from_millis(100);
 
 /// Names the client a child process runs a scenario as.
 const AS: &str = "SUNBIRD_TEST_HOST";
@@ -280,6 +287,13 @@ struct Embed {
 }
 
 #[derive(Serialize)]
+struct File {
+   id:       String,
+   filename: String,
+   url:      String,
+}
+
+#[derive(Serialize)]
 struct Author {
    id:       String,
    username: String,
@@ -299,6 +313,8 @@ pub struct Message {
    nonce:      Option<String>,
    flags:      u64,
    embeds:     Vec<Embed>,
+   #[serde(rename = "attachments")]
+   files:      Vec<File>,
 }
 
 impl Message {
@@ -318,6 +334,7 @@ impl Message {
          nonce:      None,
          flags:      0,
          embeds:     Vec::new(),
+         files:      Vec::new(),
       }
    }
 
@@ -342,6 +359,22 @@ impl Message {
    #[must_use]
    pub fn saying(mut self, content: &str) -> Self {
       content.clone_into(&mut self.content);
+      self
+   }
+
+   /// With a file named `filename` attached.
+   #[must_use]
+   pub fn file(mut self, filename: &str) -> Self {
+      let id = self.files.len() + 1;
+      let url = format!(
+         "https://cdn.discordapp.com/attachments/{}/{id}/{filename}",
+         self.id
+      );
+      self.files.push(File {
+         id: id.to_string(),
+         filename: filename.to_owned(),
+         url,
+      });
       self
    }
 
@@ -544,6 +577,40 @@ impl App {
          .into_iter()
          .map(|upload| upload.filename)
          .collect()
+   }
+
+   /// Waits for the plugin to finish, pickers it shows on the way included.
+   fn settle(&self) {
+      // A picker is answered on a thread of its own, which the runtime does
+      // not count as the plugin running.
+      let picking = RECORDER.picks_waiting();
+      let mut waited = Duration::ZERO;
+      while RECORDER.picks_waiting() && waited < PICKER {
+         thread::sleep(POLL);
+         waited += POLL;
+      }
+      if picking {
+         thread::sleep(ANSWER);
+      }
+      self.session.wait().expect("the plugin settles");
+   }
+
+   /// Has the user take option `option` of the next picker the plugin
+   /// shows. A picker with no answer waiting is dismissed.
+   pub fn pick(&self, option: u32) {
+      RECORDER.pick(option);
+   }
+
+   /// The links the plugin opened in the browser.
+   #[must_use]
+   pub fn opened(&self) -> Vec<String> {
+      RECORDER.opened()
+   }
+
+   /// What the plugin put on the clipboard, oldest first.
+   #[must_use]
+   pub fn copied(&self) -> Vec<String> {
+      RECORDER.copied()
    }
 
    /// The plugin's setting `key`, as its settings page changes it.
@@ -816,7 +883,17 @@ impl Action<'_> {
    /// When the plugin is still running ten seconds later.
    pub fn press(&self, message: &Message) {
       phoenix_runtime::wasm_action_press(self.id, None, &message.json());
-      self.app.session.wait().expect("the plugin settles");
+      self.app.settle();
+   }
+
+   /// Presses row `row` of the row's submenu, counted from 0.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin is still running ten seconds later.
+   pub fn press_row(&self, row: u32, message: &Message) {
+      phoenix_runtime::wasm_action_press(self.id, Some(row), &message.json());
+      self.app.settle();
    }
 }
 

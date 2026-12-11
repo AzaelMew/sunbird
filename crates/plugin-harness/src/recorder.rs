@@ -2,7 +2,10 @@
 //! ones the client it stands in for lacks.
 
 use std::{
-   collections::BTreeSet,
+   collections::{
+      BTreeSet,
+      VecDeque,
+   },
    ffi::c_void,
    fmt::{
       self,
@@ -93,6 +96,11 @@ struct State {
    replies:  Vec<(Api, u16)>,
    requests: Vec<Api>,
    toasts:   Vec<String>,
+   /// The links the plugins opened in the browser.
+   opened:   Vec<String>,
+   copied:   Vec<String>,
+   /// The options the user takes in the pickers still to come.
+   picks:    VecDeque<u32>,
    /// Mounted buttons by slot, with their labels.
    buttons:  Vec<(MountSlot, String, u64)>,
    discord:  Discord,
@@ -178,6 +186,9 @@ impl Recorder {
             replies:  Vec::new(),
             requests: Vec::new(),
             toasts:   Vec::new(),
+            opened:   Vec::new(),
+            copied:   Vec::new(),
+            picks:    VecDeque::new(),
             buttons:  Vec::new(),
             discord:  Discord::default(),
          }
@@ -236,6 +247,22 @@ impl Recorder {
 
    pub fn requests(&self) -> Vec<Api> {
       self.with(|state| state.requests.clone())
+   }
+
+   pub fn opened(&self) -> Vec<String> {
+      self.with(|state| state.opened.clone())
+   }
+
+   pub fn copied(&self) -> Vec<String> {
+      self.with(|state| state.copied.clone())
+   }
+
+   pub fn picks_waiting(&self) -> bool {
+      self.with(|state| !state.picks.is_empty())
+   }
+
+   pub fn pick(&self, option: u32) {
+      self.with(|state| state.picks.push_back(option));
    }
 
    pub fn toasts(&self) -> Vec<String> {
@@ -590,6 +617,7 @@ impl Platform for Recorder {
       if !self.asked("copy", format!("copy {text:?}")) {
          return Err(UiRefusal::NotOnThisPlatform);
       }
+      self.with(|state| state.copied.push(text.to_owned()));
       Ok(())
    }
 
@@ -597,6 +625,7 @@ impl Platform for Recorder {
       if !self.asked("open_url", format!("open_url {url:?}")) {
          return Err(UiRefusal::NotOnThisPlatform);
       }
+      self.with(|state| state.opened.push(url.to_owned()));
       Ok(())
    }
 
@@ -670,7 +699,7 @@ impl Platform for Recorder {
       ) {
          return Err(UiRefusal::NotOnThisPlatform);
       }
-      Ok(None)
+      Ok(self.with(|state| state.picks.pop_front()))
    }
 
    fn page_control(&self, control: PageControl) -> Result<(), UiRefusal> {

@@ -15,6 +15,7 @@ mod no_reply_mention;
 mod no_telemetry;
 mod quick_delete;
 mod read_all;
+mod reverse_image_search;
 mod send_timestamps;
 mod show_timeout_duration;
 mod silent_message_toggle;
